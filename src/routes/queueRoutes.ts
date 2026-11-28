@@ -18,9 +18,9 @@ import { broadcastDoctorQueue } from "../services/queueBroadcaster";
 
 const router = Router();
 
-// 상태 API로 바꿀 때 직전 상태가 반드시 이 중 하나여야 하는 상태들
-// (진료 시작은 대기 중인 환자만, 진료 완료는 진료 중인 환자만 가능)
-const REQUIRED_PREVIOUS_STATUSES: Partial<Record<QueueStatus, QueueStatus[]>> = {
+// 상태 변경 API로 허용되는 상태 전이 규칙
+// (체크인, 부재, 복귀, 취소, 노쇼는 각각 전용 API 또는 예약 취소/노쇼 프로세스로만 처리)
+const ALLOWED_STATUS_TRANSITIONS: Partial<Record<QueueStatus, QueueStatus[]>> = {
   IN_PROGRESS: ["CHECKED_IN", "DISAPPEARED"],
   COMPLETED: ["IN_PROGRESS"],
 };
@@ -69,12 +69,15 @@ router.get("/doctors/:doctorId/stream", (req, res) => {
   res.setHeader("Connection", "keep-alive");
   res.flushHeaders?.();
 
+  const cleanup = () => {
+    sseService.removeClient(doctorId, res);
+  };
+
+  res.on("close", cleanup);
+  res.on("error", cleanup);
+
   res.write(`data: ${JSON.stringify({ type: "CONNECTED", doctorId })}\n\n`);
   sseService.addClient(doctorId, res);
-
-  req.on("close", () => {
-    sseService.removeClient(doctorId, res);
-  });
 });
 
 // PATCH /api/queue-entries/:id/status
@@ -103,8 +106,15 @@ router.patch("/queue-entries/:id/status", async (req, res) => {
     });
     if (!targetEntry) throw new ApiError(404, "Queue entry not found");
 
-    const requiredPrevious = REQUIRED_PREVIOUS_STATUSES[status];
-    if (requiredPrevious && !requiredPrevious.includes(targetEntry.status)) {
+    const allowedPrevious = ALLOWED_STATUS_TRANSITIONS[status];
+    if (!allowedPrevious) {
+      throw new ApiError(
+        409,
+        `Cannot set status to '${status.toLowerCase()}' directly. Use the dedicated endpoint instead.`,
+      );
+    }
+
+    if (!allowedPrevious.includes(targetEntry.status)) {
       throw new ApiError(
         409,
         `Cannot change status from '${targetEntry.status.toLowerCase()}' to '${status.toLowerCase()}'`,
@@ -178,8 +188,7 @@ router.patch("/queue-entries/:id/status", async (req, res) => {
     return { updatedEntry: updated, newEWMA: ewma };
   });
 
-  // 모든 상태 변경에서 남은 대기자(CHECKED_IN, DISAPPEARED)의 예상 시간 재계산
-  // EWMA 갱신이 없으면 기존 EWMA를 그대로 사용, 있을 경우 새 EWMA로 재계산
+  // 상태 변경 시 남은 대기자(CHECKED_IN, DISAPPEARED)의 예상 시간 재계산 및 SSE 전송
   const recalculatedQueue = await broadcastDoctorQueue(doctorId, {
     updatedEWMA: newEWMA,
     now,
@@ -203,35 +212,42 @@ router.patch("/queue-entries/:id/status", async (req, res) => {
 router.post("/queue-entries/:id/call", async (req, res) => {
   const queueEntryId = parseId(req.params.id, "id");
 
-  const entry = await prisma.queueEntry.findUnique({
+  const found = await prisma.queueEntry.findUnique({
     where: { id: queueEntryId },
-    include: {
-      appointment: {
-        include: {
-          doctor: true,
-          patient: true,
+    include: { appointment: true },
+  });
+  if (!found) throw new ApiError(404, "Queue entry not found");
+
+  const doctorId = found.appointment.doctorId;
+
+  const updatedEntry = await prisma.$transaction(async (tx) => {
+    await lockDoctorQueue(tx, doctorId);
+
+    const targetEntry = await tx.queueEntry.findUnique({
+      where: { id: queueEntryId },
+    });
+    if (!targetEntry) throw new ApiError(404, "Queue entry not found");
+
+    if (!ACTIVE_WAITING_STATUSES.includes(targetEntry.status)) {
+      throw new ApiError(
+        409,
+        `Cannot call patient with status '${targetEntry.status.toLowerCase()}'. Patient must be in checked_in or disappeared status.`,
+      );
+    }
+
+    if (targetEntry.calledAt !== null) {
+      throw new ApiError(409, "Patient has already been called");
+    }
+
+    return tx.queueEntry.update({
+      where: { id: queueEntryId },
+      data: { calledAt: new Date() },
+      include: {
+        appointment: {
+          include: { doctor: true, patient: true },
         },
       },
-    },
-  });
-
-  if (!entry) throw new ApiError(404, "Queue entry not found");
-
-  if (!ACTIVE_WAITING_STATUSES.includes(entry.status)) {
-    throw new ApiError(
-      409,
-      `Cannot call patient with status '${entry.status.toLowerCase()}'. Patient must be in checked_in or disappeared status.`,
-    );
-  }
-
-  const updatedEntry = await prisma.queueEntry.update({
-    where: { id: queueEntryId },
-    data: { calledAt: new Date() },
-    include: {
-      appointment: {
-        include: { doctor: true, patient: true },
-      },
-    },
+    });
   });
 
   const patientName = updatedEntry.appointment.patient.displayName;
@@ -250,6 +266,7 @@ router.post("/queue-entries/:id/call", async (req, res) => {
     },
     callMessage,
   });
+
   res.json({
     data: {
       queueEntry: {

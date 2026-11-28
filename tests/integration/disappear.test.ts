@@ -199,4 +199,38 @@ describe("POST /api/queue-entries/:id/disappear", () => {
 
     expectErrorResponse(res, 404);
   });
+
+  it("호출(call)과 부재(disappear) 요청이 동시에 들어와도 데이터 정합성이 유지됨", async () => {
+    const { items } = await setupQueue([
+      { position: 1, called: false },
+      { position: 2 },
+    ]);
+    const targetId = items[0].entry.id;
+
+    // 아직 호출되지 않은 상태에서 /call 과 /disappear 동시 요청
+    const [callRes, disappearRes] = await Promise.all([
+      request(app).post(`/api/queue-entries/${targetId}/call`),
+      request(app).post(`/api/queue-entries/${targetId}/disappear`).send({ delayPositions: 1 }),
+    ]);
+
+    // 잠금 직렬화 결과에 따라:
+    // 1) call이 먼저 처리된 경우 -> call(200) 후 disappear(200) 순차 성공 (disappeared, 순번 2번)
+    // 2) disappear가 먼저 처리된 경우 -> disappear(409) 거부 후 call(200) 성공 (checked_in, 순번 1번)
+    expect(callRes.status).toBe(200);
+    expect([200, 409]).toContain(disappearRes.status);
+
+    const updated = await prisma.queueEntry.findUnique({ where: { id: targetId } });
+    expect(updated?.calledAt).not.toBeNull();
+    if (disappearRes.status === 200) {
+      expect(updated?.status).toBe("DISAPPEARED");
+      expect(updated?.queuePosition).toBe(2);
+      expect(updated?.disappearCount).toBe(1);
+    } else {
+      expectErrorResponse(disappearRes, 409);
+      expect(updated?.status).toBe("CHECKED_IN");
+      expect(updated?.queuePosition).toBe(1);
+      expect(updated?.disappearCount).toBe(0);
+    }
+  });
+  
 });

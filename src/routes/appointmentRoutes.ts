@@ -141,11 +141,19 @@ router.get("/:id/wait", async (req, res) => {
 // POST /api/appointments
 router.post("/", async (req, res) => {
   const body = parseBody(req.body);
+  const doctorId = parseId(body.doctorId, "doctorId");
+  const patientId = parseId(body.patientId, "patientId");
+  const scheduledAt = parseDate(body.scheduledAt, "scheduledAt");
+
+  if (scheduledAt.getTime() <= Date.now()) {
+    throw new ApiError(400, "scheduledAt must be in the future");
+  }
+
   const appointment = await prisma.appointment.create({
     data: {
-      doctorId: parseId(body.doctorId, "doctorId"),
-      patientId: parseId(body.patientId, "patientId"),
-      scheduledAt: parseDate(body.scheduledAt, "scheduledAt"),
+      doctorId,
+      patientId,
+      scheduledAt,
     },
     include: appointmentInclude,
   });
@@ -166,7 +174,11 @@ router.patch("/:id", async (req, res) => {
     data.patientId = parseId(body.patientId, "patientId");
   }
   if (Object.hasOwn(body, "scheduledAt")) {
-    data.scheduledAt = parseDate(body.scheduledAt, "scheduledAt");
+    const scheduledAt = parseDate(body.scheduledAt, "scheduledAt");
+    if (scheduledAt.getTime() <= Date.now()) {
+      throw new ApiError(400, "scheduledAt must be in the future");
+    }
+    data.scheduledAt = scheduledAt;
   }
   if (Object.hasOwn(body, "status")) {
     data.status = parseStatus(body.status);

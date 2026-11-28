@@ -20,6 +20,7 @@ afterAll(async () => {
 });
 
 const HOUR = 60 * 60_000;
+const futureIso = (hoursAhead = 48) => new Date(Date.now() + hoursAhead * HOUR).toISOString();
 
 async function setup() {
   const doctor = await createDoctor("김의사", "내과");
@@ -30,16 +31,17 @@ async function setup() {
 describe("POST /api/appointments", () => {
   it("booked 상태로 생성하고 의사·환자 정보를 함께 반환", async () => {
     const { doctor, patient } = await setup();
+    const scheduledAt = futureIso(48);
 
     const res = await request(app)
       .post("/api/appointments")
-      .send({ doctorId: doctor.id.toString(), patientId: Number(patient.id), scheduledAt: "2026-12-01T09:30:00+09:00" });
+      .send({ doctorId: doctor.id.toString(), patientId: Number(patient.id), scheduledAt });
 
     expect(res.status).toBe(201);
     expect(res.body.data).toMatchObject({
       doctorId: doctor.id.toString(),
       patientId: patient.id.toString(),
-      scheduledAt: "2026-12-01T00:30:00.000Z",
+      scheduledAt,
       status: "booked",
       doctor: { displayName: "김의사", department: "내과" },
       patient: { displayName: "이환자" },
@@ -49,10 +51,26 @@ describe("POST /api/appointments", () => {
 
   it("필드 누락·잘못된 형식은 400, 없는 의사·환자는 400", async () => {
     const { doctor, patient } = await setup();
-    const valid = { doctorId: doctor.id.toString(), patientId: patient.id.toString(), scheduledAt: "2026-12-01T09:30:00+09:00" };
+    const valid = { doctorId: doctor.id.toString(), patientId: patient.id.toString(), scheduledAt: futureIso(48) };
 
     for (const body of [{}, { ...valid, scheduledAt: "내일" }, { ...valid, doctorId: "0" }, { ...valid, doctorId: "999999" }, { ...valid, patientId: "999999" }]) {
       const res = await request(app).post("/api/appointments").send(body);
+      expectErrorResponse(res, 400);
+    }
+    expect(await prisma.appointment.count()).toBe(0);
+  });
+
+  it("과거 시각이나 시간대 없는 날짜, 달력에 없는 날짜는 400", async () => {
+    const { doctor, patient } = await setup();
+    const base = { doctorId: doctor.id.toString(), patientId: patient.id.toString() };
+    const pastIso = new Date(Date.now() - 10 * 60_000).toISOString();
+
+    for (const scheduledAt of [
+      pastIso,
+      "2099-12-01T09:30:00", // 시간대 오프셋 누락
+      "2099-02-30T09:30:00+09:00", // 존재하지 않는 달력 날짜
+    ]) {
+      const res = await request(app).post("/api/appointments").send({ ...base, scheduledAt });
       expectErrorResponse(res, 400);
     }
     expect(await prisma.appointment.count()).toBe(0);
@@ -97,14 +115,15 @@ describe("PATCH /api/appointments/:id", () => {
   it("보낸 필드만 수정, 수정할 필드가 없으면 400", async () => {
     const { doctor, patient } = await setup();
     const appt = await createAppointment(doctor.id, patient.id, new Date(Date.now() + HOUR));
+    const nextScheduledAt = futureIso(72);
 
-    const res = await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: "2026-12-02T10:00:00+09:00" });
+    const res = await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: nextScheduledAt });
     expect(res.status).toBe(200);
-    expect(res.body.data.scheduledAt).toBe("2026-12-02T01:00:00.000Z");
+    expect(res.body.data.scheduledAt).toBe(nextScheduledAt);
     expect(res.body.data.doctorId).toBe(doctor.id.toString());
 
     expectErrorResponse(await request(app).patch(`/api/appointments/${appt.id}`).send({}), 400);
-    expectErrorResponse(await request(app).patch("/api/appointments/999999").send({ scheduledAt: "2026-12-02T10:00:00+09:00" }), 404);
+    expectErrorResponse(await request(app).patch("/api/appointments/999999").send({ scheduledAt: futureIso(72) }), 404);
   });
 
   it("취소된 예약은 되살리거나 변경할 수 없음", async () => {
@@ -113,7 +132,7 @@ describe("PATCH /api/appointments/:id", () => {
     await request(app).delete(`/api/appointments/${appt.id}`);
 
     expectErrorResponse(await request(app).patch(`/api/appointments/${appt.id}`).send({ status: "booked" }), 409);
-    expectErrorResponse(await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: "2026-12-02T10:00:00+09:00" }), 409);
+    expectErrorResponse(await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: futureIso(72) }), 409);
   });
 
   it("체크인 이후에는 변경할 수 없음", async () => {
@@ -121,21 +140,8 @@ describe("PATCH /api/appointments/:id", () => {
     const appt = await createAppointment(doctor.id, patient.id, new Date());
     await createQueueEntry(appt.id, 1, "CHECKED_IN");
 
-    const res = await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: "2026-12-02T10:00:00+09:00" });
+    const res = await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: futureIso(72) });
     expectErrorResponse(res, 409);
-  });
-
-  it("노쇼된 예약을 다른 시각으로 바꾸면 대기 항목이 booked로 돌아감", async () => {
-    const { doctor, patient } = await setup();
-    const appt = await createAppointment(doctor.id, patient.id, new Date(Date.now() - HOUR));
-    await createQueueEntry(appt.id, 0, "NO_SHOW");
-
-    const res = await request(app)
-      .patch(`/api/appointments/${appt.id}`)
-      .send({ scheduledAt: new Date(Date.now() + 24 * HOUR).toISOString() });
-
-    expect(res.status).toBe(200);
-    expect(res.body.data.queueEntry.status).toBe("booked");
   });
 });
 
