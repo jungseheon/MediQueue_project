@@ -8,6 +8,7 @@ import {
   createPatient,
   createAppointment,
   createQueueEntry,
+  expectErrorResponse,
 } from "../helpers";
 
 beforeEach(async () => {
@@ -97,7 +98,7 @@ describe("POST /api/queue-entries/:id/disappear", () => {
       .post(`/api/queue-entries/${targetId}/disappear`)
       .send({});
 
-    expect(res.status).toBe(409);
+    expectErrorResponse(res, 409);
   });
 
   it("순번이 불연속일 때도 정확히 N칸 뒤로 이동", async () => {
@@ -183,7 +184,12 @@ describe("POST /api/queue-entries/:id/disappear", () => {
       .post(`/api/queue-entries/${targetId}/disappear`)
       .send({ delayPositions: 0 });
 
-    expect(res.status).toBe(400);
+    expectErrorResponse(res, 400);
+
+    const tooLarge = await request(app)
+      .post(`/api/queue-entries/${targetId}/disappear`)
+      .send({ delayPositions: 11 });
+    expectErrorResponse(tooLarge, 400);
   });
 
   it("존재하지 않는 ID → 404", async () => {
@@ -191,6 +197,6 @@ describe("POST /api/queue-entries/:id/disappear", () => {
       .post("/api/queue-entries/99999/disappear")
       .send({});
 
-    expect(res.status).toBe(404);
+    expectErrorResponse(res, 404);
   });
 });

@@ -8,6 +8,7 @@ import {
   createPatient,
   createAppointment,
   createQueueEntry,
+  expectErrorResponse,
 } from "../helpers";
 
 beforeEach(async () => {
@@ -49,7 +50,7 @@ describe("GET /api/doctors/:doctorId/queue", () => {
   });
 
   it("없는 의사는 404", async () => {
-    expect((await request(app).get("/api/doctors/999999/queue")).status).toBe(404);
+    expectErrorResponse(await request(app).get("/api/doctors/999999/queue"), 404);
   });
 });
 
@@ -80,17 +81,21 @@ describe("PATCH /api/queue-entries/:id/status", () => {
   it("체크인 상태에서 바로 완료, 같은 의사에게 두 명 진료 시작, 두 번 완료는 409", async () => {
     const { entries } = await checkedInQueue(2);
 
-    expect((await setStatus(entries[0].id, "completed")).status).toBe(409);
+    expectErrorResponse(await setStatus(entries[0].id, "completed"), 409);
     expect((await setStatus(entries[0].id, "in_progress")).status).toBe(200);
-    expect((await setStatus(entries[1].id, "in_progress")).status).toBe(409);
+    expectErrorResponse(await setStatus(entries[1].id, "in_progress"), 409);
     expect((await setStatus(entries[0].id, "completed")).status).toBe(200);
-    expect((await setStatus(entries[0].id, "completed")).status).toBe(409);
+    expectErrorResponse(await setStatus(entries[0].id, "completed"), 409);
   });
 
   it("잘못된 상태는 400, 없는 항목은 404", async () => {
     const { entries } = await checkedInQueue(1);
-    expect((await setStatus(entries[0].id, "called")).status).toBe(400);
-    expect((await setStatus(999999n, "in_progress")).status).toBe(404);
+    expectErrorResponse(await setStatus(entries[0].id, "called"), 400);
+    expectErrorResponse(await setStatus(999999n, "in_progress"), 404);
+    expectErrorResponse(
+      await request(app).patch("/api/queue-entries/invalid-id/status").send({ status: "in_progress" }),
+      400,
+    );
   });
 });
 
@@ -110,8 +115,8 @@ describe("POST /api/queue-entries/:id/call", () => {
     const { entries } = await checkedInQueue(1);
     await setStatus(entries[0].id, "in_progress");
 
-    expect((await request(app).post(`/api/queue-entries/${entries[0].id}/call`)).status).toBe(409);
-    expect((await request(app).post("/api/queue-entries/999999/call")).status).toBe(404);
+    expectErrorResponse(await request(app).post(`/api/queue-entries/${entries[0].id}/call`), 409);
+    expectErrorResponse(await request(app).post("/api/queue-entries/999999/call"), 404);
   });
 });
 
@@ -131,7 +136,7 @@ describe("POST /api/queue-entries/:id/return", () => {
 
   it("부재 상태가 아니면 409", async () => {
     const { entries } = await checkedInQueue(1);
-    expect((await request(app).post(`/api/queue-entries/${entries[0].id}/return`)).status).toBe(409);
+    expectErrorResponse(await request(app).post(`/api/queue-entries/${entries[0].id}/return`), 409);
   });
 });
 
@@ -164,6 +169,6 @@ describe("GET /api/doctors/:id/service-time-stats", () => {
   });
 
   it("없는 의사는 404", async () => {
-    expect((await request(app).get("/api/doctors/999999/service-time-stats")).status).toBe(404);
+    expectErrorResponse(await request(app).get("/api/doctors/999999/service-time-stats"), 404);
   });
 });

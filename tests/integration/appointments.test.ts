@@ -8,6 +8,7 @@ import {
   createPatient,
   createAppointment,
   createQueueEntry,
+  expectErrorResponse,
 } from "../helpers";
 
 beforeEach(async () => {
@@ -52,7 +53,7 @@ describe("POST /api/appointments", () => {
 
     for (const body of [{}, { ...valid, scheduledAt: "내일" }, { ...valid, doctorId: "0" }, { ...valid, doctorId: "999999" }, { ...valid, patientId: "999999" }]) {
       const res = await request(app).post("/api/appointments").send(body);
-      expect(res.status).toBe(400);
+      expectErrorResponse(res, 400);
     }
     expect(await prisma.appointment.count()).toBe(0);
   });
@@ -76,8 +77,8 @@ describe("GET /api/appointments", () => {
     const byPatient = await request(app).get("/api/appointments").query({ patientId: patient.id.toString() });
     expect(byPatient.body.data).toHaveLength(3);
 
-    expect((await request(app).get("/api/appointments").query({ status: "done" })).status).toBe(400);
-    expect((await request(app).get("/api/appointments").query({ doctorId: "abc" })).status).toBe(400);
+    expectErrorResponse(await request(app).get("/api/appointments").query({ status: "done" }), 400);
+    expectErrorResponse(await request(app).get("/api/appointments").query({ doctorId: "abc" }), 400);
   });
 
   it("상세 조회, 없는 예약은 404", async () => {
@@ -87,7 +88,8 @@ describe("GET /api/appointments", () => {
     const res = await request(app).get(`/api/appointments/${appt.id}`);
     expect(res.status).toBe(200);
     expect(res.body.data.id).toBe(appt.id.toString());
-    expect((await request(app).get("/api/appointments/999999")).status).toBe(404);
+    expectErrorResponse(await request(app).get("/api/appointments/999999"), 404);
+    expectErrorResponse(await request(app).get("/api/appointments/invalid-id"), 400);
   });
 });
 
@@ -101,8 +103,8 @@ describe("PATCH /api/appointments/:id", () => {
     expect(res.body.data.scheduledAt).toBe("2026-12-02T01:00:00.000Z");
     expect(res.body.data.doctorId).toBe(doctor.id.toString());
 
-    expect((await request(app).patch(`/api/appointments/${appt.id}`).send({})).status).toBe(400);
-    expect((await request(app).patch("/api/appointments/999999").send({ scheduledAt: "2026-12-02T10:00:00+09:00" })).status).toBe(404);
+    expectErrorResponse(await request(app).patch(`/api/appointments/${appt.id}`).send({}), 400);
+    expectErrorResponse(await request(app).patch("/api/appointments/999999").send({ scheduledAt: "2026-12-02T10:00:00+09:00" }), 404);
   });
 
   it("취소된 예약은 되살리거나 변경할 수 없음", async () => {
@@ -110,8 +112,8 @@ describe("PATCH /api/appointments/:id", () => {
     const appt = await createAppointment(doctor.id, patient.id, new Date(Date.now() + HOUR));
     await request(app).delete(`/api/appointments/${appt.id}`);
 
-    expect((await request(app).patch(`/api/appointments/${appt.id}`).send({ status: "booked" })).status).toBe(409);
-    expect((await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: "2026-12-02T10:00:00+09:00" })).status).toBe(409);
+    expectErrorResponse(await request(app).patch(`/api/appointments/${appt.id}`).send({ status: "booked" }), 409);
+    expectErrorResponse(await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: "2026-12-02T10:00:00+09:00" }), 409);
   });
 
   it("체크인 이후에는 변경할 수 없음", async () => {
@@ -120,7 +122,7 @@ describe("PATCH /api/appointments/:id", () => {
     await createQueueEntry(appt.id, 1, "CHECKED_IN");
 
     const res = await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: "2026-12-02T10:00:00+09:00" });
-    expect(res.status).toBe(409);
+    expectErrorResponse(res, 409);
   });
 
   it("노쇼된 예약을 다른 시각으로 바꾸면 대기 항목이 booked로 돌아감", async () => {
@@ -155,8 +157,8 @@ describe("DELETE /api/appointments/:id", () => {
     const appt = await createAppointment(doctor.id, patient.id, new Date());
     await createQueueEntry(appt.id, 1, "CHECKED_IN");
 
-    expect((await request(app).delete(`/api/appointments/${appt.id}`)).status).toBe(409);
-    expect((await request(app).delete("/api/appointments/999999")).status).toBe(404);
+    expectErrorResponse(await request(app).delete(`/api/appointments/${appt.id}`), 409);
+    expectErrorResponse(await request(app).delete("/api/appointments/999999"), 404);
   });
 });
 
@@ -193,10 +195,10 @@ describe("POST /api/appointments/:id/check-in", () => {
     await request(app).delete(`/api/appointments/${cancelled.id}`);
 
     expect((await request(app).post(`/api/appointments/${today.id}/check-in`)).status).toBe(200);
-    expect((await request(app).post(`/api/appointments/${today.id}/check-in`)).status).toBe(409);
-    expect((await request(app).post(`/api/appointments/${tomorrow.id}/check-in`)).status).toBe(409);
-    expect((await request(app).post(`/api/appointments/${cancelled.id}/check-in`)).status).toBe(409);
-    expect((await request(app).post("/api/appointments/999999/check-in")).status).toBe(404);
+    expectErrorResponse(await request(app).post(`/api/appointments/${today.id}/check-in`), 409);
+    expectErrorResponse(await request(app).post(`/api/appointments/${tomorrow.id}/check-in`), 409);
+    expectErrorResponse(await request(app).post(`/api/appointments/${cancelled.id}/check-in`), 409);
+    expectErrorResponse(await request(app).post("/api/appointments/999999/check-in"), 404);
   });
 
   it("예약 시각 5분이 지나 노쇼 처리된 예약은 409", async () => {
@@ -204,7 +206,7 @@ describe("POST /api/appointments/:id/check-in", () => {
     const late = await createAppointment(doctor.id, patient.id, new Date(Date.now() - 6 * 60_000));
 
     const res = await request(app).post(`/api/appointments/${late.id}/check-in`);
-    expect(res.status).toBe(409);
+    expectErrorResponse(res, 409);
     expect((await prisma.queueEntry.findUnique({ where: { appointmentId: late.id } }))?.status).toBe("NO_SHOW");
   });
 });
