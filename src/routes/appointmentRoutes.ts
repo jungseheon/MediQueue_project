@@ -187,92 +187,159 @@ router.patch("/:id", async (req, res) => {
     throw new ApiError(400, "At least one appointment field is required");
   }
 
-  const appointment = await prisma.$transaction(async (transaction) => {
-    const current = await transaction.appointment.findUnique({
-      where: { id },
-      include: { queueEntry: true },
-    });
-    if (!current) throw new ApiError(404, "Appointment not found");
+  const found = await prisma.appointment.findUnique({
+    where: { id },
+    select: { doctorId: true },
+  });
+  if (!found) throw new ApiError(404, "Appointment not found");
 
-    if (data.status === "BOOKED" && current.status === "CANCELLED") {
-      throw new ApiError(409, "A cancelled appointment cannot be reactivated");
-    }
+  const buildLockIds = (currentDoctorId: bigint) =>
+    Array.from(
+      new Set(
+        typeof data.doctorId === "bigint"
+          ? [currentDoctorId, data.doctorId]
+          : [currentDoctorId],
+      ),
+    ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
-    const changesDetails =
-      data.doctorId !== undefined || data.patientId !== undefined || data.scheduledAt !== undefined;
-    if (changesDetails && current.status === "CANCELLED") {
-      throw new ApiError(409, "A cancelled appointment cannot be modified");
-    }
-    // 체크인 이후(대기·진료 중·완료)에는 의사·환자·일시를 바꾸면 대기열이 어긋나므로 막는다
-    if (
-      (changesDetails || data.status === "CANCELLED") &&
-      current.queueEntry &&
-      !NOT_CHECKED_IN_STATUSES.includes(current.queueEntry.status)
-    ) {
-      throw new ApiError(
-        409,
-        data.status === "CANCELLED"
-          ? "An appointment with an active queue entry cannot be cancelled"
-          : "An appointment with an active queue entry cannot be modified",
-      );
-    }
+  let lockDoctorIds = buildLockIds(found.doctorId);
 
-    if (data.status === "CANCELLED" && current.queueEntry) {
-      if (current.queueEntry.status !== "CANCELLED") {
+  // 잠금 직전 doctorId가 바뀐 경우 새 의사 ID 집합으로 재잠금 후 재실행
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await prisma.$transaction(async (transaction) => {
+      for (const doctorId of lockDoctorIds) {
+        await lockDoctorQueue(transaction, doctorId);
+      }
+
+      const current = await transaction.appointment.findUnique({
+        where: { id },
+        include: { queueEntry: true },
+      });
+      if (!current) throw new ApiError(404, "Appointment not found");
+
+      const requiredLockIds = buildLockIds(current.doctorId);
+      const isLockSufficient = requiredLockIds.every((reqId) => lockDoctorIds.includes(reqId));
+      if (!isLockSufficient) {
+        return { needsRetry: true as const, nextLockDoctorIds: requiredLockIds };
+      }
+
+      if (data.status === "BOOKED" && current.status === "CANCELLED") {
+        throw new ApiError(409, "A cancelled appointment cannot be reactivated");
+      }
+
+      const changesDetails =
+        data.doctorId !== undefined || data.patientId !== undefined || data.scheduledAt !== undefined;
+      if (changesDetails && current.status === "CANCELLED") {
+        throw new ApiError(409, "A cancelled appointment cannot be modified");
+      }
+      // 체크인 이후(대기·진료 중·완료)에는 의사·환자·일시를 바꾸면 대기열이 어긋나므로 막는다
+      if (
+        (changesDetails || data.status === "CANCELLED") &&
+        current.queueEntry &&
+        !NOT_CHECKED_IN_STATUSES.includes(current.queueEntry.status)
+      ) {
+        throw new ApiError(
+          409,
+          data.status === "CANCELLED"
+            ? "An appointment with an active queue entry cannot be cancelled"
+            : "An appointment with an active queue entry cannot be modified",
+        );
+      }
+
+      if (data.status === "CANCELLED" && current.queueEntry) {
+        if (current.queueEntry.status !== "CANCELLED") {
+          await transaction.queueEntry.update({
+            where: { appointmentId: id },
+            data: { status: "CANCELLED" },
+          });
+        }
+      } else if (changesDetails && current.queueEntry?.status === "NO_SHOW") {
+        // 노쇼된 예약을 다시 잡으면 대기표를 예약 상태로 되돌린다.
+        // 새 예약 시각도 이미 지났다면 노쇼 처리기가 다시 no_show로 바꾼다.
         await transaction.queueEntry.update({
           where: { appointmentId: id },
-          data: { status: "CANCELLED" },
+          data: { status: "BOOKED", queuePosition: 0 },
         });
       }
-    } else if (changesDetails && current.queueEntry?.status === "NO_SHOW") {
-      // 노쇼된 예약을 다시 잡으면 대기표를 예약 상태로 되돌린다.
-      // 새 예약 시각도 이미 지났다면 노쇼 처리기가 다시 no_show로 바꾼다.
-      await transaction.queueEntry.update({
-        where: { appointmentId: id },
-        data: { status: "BOOKED", queuePosition: 0 },
+
+      const updated = await transaction.appointment.update({
+        where: { id },
+        data,
+        include: appointmentInclude,
       });
+
+      return { needsRetry: false as const, updated };
+    });
+
+    if (result.needsRetry) {
+      lockDoctorIds = result.nextLockDoctorIds;
+      continue;
     }
 
-    return transaction.appointment.update({
-      where: { id },
-      data,
-      include: appointmentInclude,
-    });
-  });
+    res.json({ data: serializeAppointment(result.updated) });
+    return;
+  }
 
-  res.json({ data: serializeAppointment(appointment) });
+  throw new ApiError(409, "Appointment was modified concurrently. Please retry");
 });
 
 // DELETE /api/appointments/:id
 router.delete("/:id", async (req, res) => {
   const id = parseId(req.params.id, "id");
-  const appointment = await prisma.$transaction(async (transaction) => {
-    const current = await transaction.appointment.findUnique({
-      where: { id },
-      include: { queueEntry: true },
-    });
-    if (!current) throw new ApiError(404, "Appointment not found");
 
-    if (current.queueEntry) {
-      if (!NOT_CHECKED_IN_STATUSES.includes(current.queueEntry.status)) {
-        throw new ApiError(409, "An appointment with an active queue entry cannot be cancelled");
+  const found = await prisma.appointment.findUnique({
+    where: { id },
+    select: { doctorId: true },
+  });
+  if (!found) throw new ApiError(404, "Appointment not found");
+
+  let targetDoctorId = found.doctorId;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const result = await prisma.$transaction(async (transaction) => {
+      await lockDoctorQueue(transaction, targetDoctorId);
+
+      const current = await transaction.appointment.findUnique({
+        where: { id },
+        include: { queueEntry: true },
+      });
+      if (!current) throw new ApiError(404, "Appointment not found");
+
+      if (current.doctorId !== targetDoctorId) {
+        return { needsRetry: true as const, nextDoctorId: current.doctorId };
       }
-      if (current.queueEntry.status !== "CANCELLED") {
-        await transaction.queueEntry.update({
-          where: { appointmentId: id },
-          data: { status: "CANCELLED" },
-        });
+
+      if (current.queueEntry) {
+        if (!NOT_CHECKED_IN_STATUSES.includes(current.queueEntry.status)) {
+          throw new ApiError(409, "An appointment with an active queue entry cannot be cancelled");
+        }
+        if (current.queueEntry.status !== "CANCELLED") {
+          await transaction.queueEntry.update({
+            where: { appointmentId: id },
+            data: { status: "CANCELLED" },
+          });
+        }
       }
+
+      const updated = await transaction.appointment.update({
+        where: { id },
+        data: { status: "CANCELLED" },
+        include: appointmentInclude,
+      });
+
+      return { needsRetry: false as const, updated };
+    });
+
+    if (result.needsRetry) {
+      targetDoctorId = result.nextDoctorId;
+      continue;
     }
 
-    return transaction.appointment.update({
-      where: { id },
-      data: { status: "CANCELLED" },
-      include: appointmentInclude,
-    });
-  });
+    res.json({ data: serializeAppointment(result.updated) });
+    return;
+  }
 
-  res.json({ data: serializeAppointment(appointment) });
+  throw new ApiError(409, "Appointment was modified concurrently. Please retry");
 });
 
 // POST /api/appointments/:id/check-in

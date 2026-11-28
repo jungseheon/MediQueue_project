@@ -216,3 +216,84 @@ describe("POST /api/appointments/:id/check-in", () => {
     expect((await prisma.queueEntry.findUnique({ where: { appointmentId: late.id } }))?.status).toBe("NO_SHOW");
   });
 });
+
+describe("동시성 경합 제어 (체크인 vs 예약 수정·취소 · 노쇼 처리)", () => {
+  it("예약 수정과 체크인이 동시에 요청되면 한쪽만 성공하고 상태 불일치가 발생하지 않음", async () => {
+    const { doctor, patient } = await setup();
+    const appt = await createAppointment(doctor.id, patient.id, new Date());
+    const nextScheduledAt = futureIso(48);
+
+    const [patchRes, checkInRes] = await Promise.all([
+      request(app)
+        .patch(`/api/appointments/${appt.id}`)
+        .send({ scheduledAt: nextScheduledAt }),
+      request(app).post(`/api/appointments/${appt.id}/check-in`),
+    ]);
+
+    const statuses = [patchRes.status, checkInRes.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+
+    const saved = await prisma.appointment.findUnique({
+      where: { id: appt.id },
+      include: { queueEntry: true },
+    });
+
+    if (checkInRes.status === 200) {
+      expect(patchRes.status).toBe(409);
+      expect(saved?.queueEntry?.status).toBe("CHECKED_IN");
+      expect(saved?.scheduledAt.getTime()).toBe(appt.scheduledAt.getTime());
+    } else {
+      expect(patchRes.status).toBe(200);
+      expect(checkInRes.status).toBe(409);
+      expect(saved?.queueEntry).toBeNull();
+      expect(saved?.scheduledAt.toISOString()).toBe(nextScheduledAt);
+    }
+  });
+  
+  it("예약 취소와 체크인이 동시에 요청되면 한쪽만 성공하고 상태 불일치가 발생하지 않음", async () => {
+    const { doctor, patient } = await setup();
+    const appt = await createAppointment(doctor.id, patient.id, new Date());
+
+    const [cancelRes, checkInRes] = await Promise.all([
+      request(app).delete(`/api/appointments/${appt.id}`),
+      request(app).post(`/api/appointments/${appt.id}/check-in`),
+    ]);
+
+    const statuses = [cancelRes.status, checkInRes.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+
+    const saved = await prisma.appointment.findUnique({
+      where: { id: appt.id },
+      include: { queueEntry: true },
+    });
+
+    if (cancelRes.status === 200) {
+      expect(saved?.status).toBe("CANCELLED");
+      expect(saved?.queueEntry).toBeNull();
+    } else {
+      expect(saved?.status).toBe("BOOKED");
+      expect(saved?.queueEntry?.status).toBe("CHECKED_IN");
+    }
+  });
+
+  it("유예 시간 경과 예약에 대해 노쇼 처리와 체크인이 동시에 실행되면 409와 NO_SHOW로 확정됨", async () => {
+    const { processNoShows } = await import("../../src/services/noShowProcessor");
+    const { doctor, patient } = await setup();
+    const now = new Date();
+    const appt = await createAppointment(
+      doctor.id,
+      patient.id,
+      new Date(now.getTime() - 5 * 60_000 - 100),
+    );
+
+    const [, checkInRes] = await Promise.all([
+      processNoShows(now),
+      request(app).post(`/api/appointments/${appt.id}/check-in`),
+    ]);
+
+    const entry = await prisma.queueEntry.findUnique({ where: { appointmentId: appt.id } });
+    expect(checkInRes.status).toBe(409);
+    expect(entry).not.toBeNull();
+    expect(entry?.status).toBe("NO_SHOW");
+  });
+});
