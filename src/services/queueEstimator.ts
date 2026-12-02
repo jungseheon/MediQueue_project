@@ -1,3 +1,4 @@
+import { getKstDayRange } from "../utils/time";
 import { Prisma, type QueueStatus } from "@prisma/client";
 import { prisma } from "../prisma";
 import { calculateQueueWaitTimes, type CalculatedResult } from "./calculator";
@@ -102,11 +103,13 @@ export async function getFirstVisitMap(
  * 초진·재진 기본시간, 준비시간, 지연 알림 기준은 의사별 알고리즘 설정을 따른다.
  */
 export async function estimateDoctorQueue(doctorId: bigint, now = new Date()) {
+  const { start, end } = getKstDayRange(now);
   const settings = await getAlgorithmSettings(doctorId);
 
   const [entries, inProgress, { firstVisitTime, revisitTime }] = await Promise.all([
     prisma.queueEntry.findMany({
       where: {
+        checkedInAt: { gte: start, lt: end },
         status: { in: ACTIVE_WAITING_STATUSES },
         appointment: { doctorId },
       },

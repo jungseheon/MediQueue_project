@@ -1,3 +1,5 @@
+import { lockAppointment } from "../services/booking";
+import { getKstDayRange, isSameKstDay } from "../utils/time";
 import { Router } from "express";
 import type { Prisma, QueueStatus } from "@prisma/client";
 import { prisma } from "../prisma";
@@ -12,7 +14,6 @@ import {
 } from "../services/queueEstimator";
 import { ApiError } from "../errors/apiError";
 import { parseBody, parseId, parseIntInRange, parseQueueStatus } from "../utils/parsers";
-import { processNoShows } from "../services/noShowProcessor";
 import { sseService } from "../services/sseService";
 import { broadcastDoctorQueue } from "../services/queueBroadcaster";
 
@@ -23,12 +24,12 @@ const router = Router();
 const REQUIRED_PREVIOUS_STATUSES: Partial<Record<QueueStatus, QueueStatus[]>> = {
   IN_PROGRESS: ["CHECKED_IN", "DISAPPEARED"],
   COMPLETED: ["IN_PROGRESS"],
+  CANCELLED: ["CHECKED_IN", "DISAPPEARED"],
 };
 
 // GET /api/doctors/:doctorId/queue
 router.get("/doctors/:doctorId/queue", async (req, res) => {
   const doctorId = parseId(req.params.doctorId, "doctorId");
-  await processNoShows();
 
   const doctor = await prisma.doctor.findUnique({ where: { id: doctorId } });
   if (!doctor) throw new ApiError(404, "Doctor not found");
@@ -51,6 +52,7 @@ router.get("/doctors/:doctorId/queue", async (req, res) => {
         queuePosition: entry.queuePosition,
         status: entry.status.toLowerCase(),
         isFirstVisit,
+        calledAt: entry.calledAt,
         scheduledAt: entry.appointment.scheduledAt,
         estimatedStartTime: estimate.estimatedStartTime,
         estimatedWaitMinutes: waitMinutesUntil(estimate.estimatedStartTime, now),
@@ -61,18 +63,25 @@ router.get("/doctors/:doctorId/queue", async (req, res) => {
 });
 
 // GET /api/doctors/:doctorId/stream (실시간 대기열 SSE 구독)
-router.get("/doctors/:doctorId/stream", (req, res) => {
-  const doctorId = parseId(req.params.doctorId, "doctorId").toString();
+router.get("/doctors/:doctorId/stream", async (req, res) => {
+  const id = parseId(req.params.doctorId, "doctorId");
+  if (!await prisma.doctor.findUnique({ where: { id }, select: { id: true } })) throw new ApiError(404, "Doctor not found");
+  if (res.destroyed || res.writableEnded) return;
+  const doctorId = id.toString();
 
   res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("X-Accel-Buffering", "no");
   res.setHeader("Connection", "keep-alive");
   res.flushHeaders?.();
 
   res.write(`data: ${JSON.stringify({ type: "CONNECTED", doctorId })}\n\n`);
   sseService.addClient(doctorId, res);
 
-  req.on("close", () => {
+  const heartbeat = setInterval(() => {
+    if (!res.writableNeedDrain) res.write(": heartbeat\n\n");
+  }, 20_000);
+  res.once("close", () => {
+    clearInterval(heartbeat);
     sseService.removeClient(doctorId, res);
   });
 });
@@ -83,6 +92,9 @@ router.patch("/queue-entries/:id/status", async (req, res) => {
   const body = parseBody(req.body);
   const status = parseQueueStatus(body.status);
 
+  if (status !== "IN_PROGRESS" && status !== "COMPLETED" && status !== "CANCELLED") {
+    throw new ApiError(409, "Use the dedicated appointment or queue action for this status");
+  }
   const now = new Date();
 
   const found = await prisma.queueEntry.findUnique({
@@ -94,6 +106,7 @@ router.patch("/queue-entries/:id/status", async (req, res) => {
   const doctorId = found.appointment.doctorId;
 
   const { updatedEntry, newEWMA } = await prisma.$transaction(async (tx) => {
+    await lockAppointment(tx, found.appointmentId);
     await lockDoctorQueue(tx, doctorId);
 
     // 잠금을 잡은 뒤 다시 읽어 동시에 들어온 요청과 겹치지 않게 한다
@@ -103,6 +116,7 @@ router.patch("/queue-entries/:id/status", async (req, res) => {
     });
     if (!targetEntry) throw new ApiError(404, "Queue entry not found");
 
+    if (targetEntry.appointment.doctorId !== doctorId) throw new ApiError(409, "Appointment has changed. Please retry");
     const requiredPrevious = REQUIRED_PREVIOUS_STATUSES[status];
     if (requiredPrevious && !requiredPrevious.includes(targetEntry.status)) {
       throw new ApiError(
@@ -112,6 +126,12 @@ router.patch("/queue-entries/:id/status", async (req, res) => {
     }
 
     if (status === "IN_PROGRESS") {
+      if (targetEntry.status === "DISAPPEARED" && !targetEntry.calledAt) {
+        throw new ApiError(409, "The absent patient must return or be called again before starting a visit");
+      }
+      if (!targetEntry.checkedInAt || !isSameKstDay(targetEntry.checkedInAt, now)) {
+        throw new ApiError(409, "Only today's waiting entries can start a visit");
+      }
       const otherInProgress = await tx.queueEntry.findFirst({
         where: { status: "IN_PROGRESS", appointment: { doctorId }, id: { not: queueEntryId } },
       });
@@ -121,7 +141,10 @@ router.patch("/queue-entries/:id/status", async (req, res) => {
     }
 
     const updateData: Prisma.QueueEntryUpdateInput = { status };
-    if (status === "IN_PROGRESS") {
+    if (status === "CANCELLED") {
+      await tx.appointment.update({ where: { id: targetEntry.appointmentId }, data: { status: "CANCELLED" } });
+      updateData.calledAt = null;
+    } else if (status === "IN_PROGRESS") {
       updateData.startedAt = now;
     } else if (status === "COMPLETED") {
       updateData.completedAt = now;
@@ -203,35 +226,28 @@ router.patch("/queue-entries/:id/status", async (req, res) => {
 router.post("/queue-entries/:id/call", async (req, res) => {
   const queueEntryId = parseId(req.params.id, "id");
 
-  const entry = await prisma.queueEntry.findUnique({
+  const found = await prisma.queueEntry.findUnique({
     where: { id: queueEntryId },
-    include: {
-      appointment: {
-        include: {
-          doctor: true,
-          patient: true,
-        },
-      },
-    },
+    select: { appointment: { select: { doctorId: true } } },
   });
+  if (!found) throw new ApiError(404, "Queue entry not found");
 
-  if (!entry) throw new ApiError(404, "Queue entry not found");
-
-  if (!ACTIVE_WAITING_STATUSES.includes(entry.status)) {
-    throw new ApiError(
-      409,
-      `Cannot call patient with status '${entry.status.toLowerCase()}'. Patient must be in checked_in or disappeared status.`,
-    );
-  }
-
-  const updatedEntry = await prisma.queueEntry.update({
-    where: { id: queueEntryId },
-    data: { calledAt: new Date() },
-    include: {
-      appointment: {
-        include: { doctor: true, patient: true },
+  const updatedEntry = await prisma.$transaction(async tx => {
+    await lockDoctorQueue(tx, found.appointment.doctorId);
+    const now = new Date();
+    const { start, end } = getKstDayRange(now);
+    const changed = await tx.queueEntry.updateMany({
+      where: {
+        id: queueEntryId, appointment: { doctorId: found.appointment.doctorId },
+        status: { in: ACTIVE_WAITING_STATUSES }, checkedInAt: { gte: start, lt: end },
       },
-    },
+      data: { calledAt: now },
+    });
+    if (!changed.count) throw new ApiError(409, "Only today's waiting patients can be called");
+    return tx.queueEntry.findUniqueOrThrow({
+      where: { id: queueEntryId },
+      include: { appointment: { include: { doctor: true, patient: true } } },
+    });
   });
 
   const patientName = updatedEntry.appointment.patient.displayName;
@@ -289,7 +305,9 @@ router.post("/queue-entries/:id/disappear", async (req, res) => {
   const result = await prisma.$transaction(async (tx) => {
     await lockDoctorQueue(tx, doctorId);
 
-    const targetEntry = await tx.queueEntry.findUnique({ where: { id: queueEntryId } });
+    const targetEntry = await tx.queueEntry.findUnique({
+      where: { id: queueEntryId, appointment: { doctorId, patientId: found.appointment.patientId } },
+    });
     if (!targetEntry) throw new ApiError(404, "Queue entry not found");
 
     if (
@@ -302,13 +320,17 @@ router.post("/queue-entries/:id/disappear", async (req, res) => {
       );
     }
 
+    if (!targetEntry.checkedInAt || !isSameKstDay(targetEntry.checkedInAt, new Date())) {
+      throw new ApiError(409, "Queue entry belongs to a previous day");
+    }
+    const { start, end } = getKstDayRange(targetEntry.checkedInAt);
     const newDisappearCount = targetEntry.disappearCount + 1;
 
     // 부재 2회 초과 시 no_show로 전환
     if (newDisappearCount > 2) {
       const updated = await tx.queueEntry.update({
         where: { id: queueEntryId },
-        data: { status: "NO_SHOW", disappearCount: newDisappearCount },
+        data: { status: "NO_SHOW", calledAt: null, disappearCount: newDisappearCount },
       });
 
       return {
@@ -328,6 +350,7 @@ router.post("/queue-entries/:id/disappear", async (req, res) => {
       where: {
         appointment: { doctorId },
         status: { in: ACTIVE_WAITING_STATUSES },
+        checkedInAt: { gte: start, lt: end },
         queuePosition: { gt: targetEntry.queuePosition },
       },
       orderBy: { queuePosition: "asc" },
@@ -338,7 +361,7 @@ router.post("/queue-entries/:id/disappear", async (req, res) => {
       // 뒤에 대기 환자가 없으면 순번 유지, 상태만 DISAPPEARED로 변경
       const updated = await tx.queueEntry.update({
         where: { id: queueEntryId },
-        data: { status: "DISAPPEARED", disappearCount: newDisappearCount },
+        data: { status: "DISAPPEARED", calledAt: null, disappearCount: newDisappearCount },
       });
 
       return {
@@ -373,6 +396,7 @@ router.post("/queue-entries/:id/disappear", async (req, res) => {
       data: {
         queuePosition: targetNewPosition,
         status: "DISAPPEARED",
+        calledAt: null,
         disappearCount: newDisappearCount,
       },
     });
@@ -421,9 +445,12 @@ router.post("/queue-entries/:id/return", async (req, res) => {
   const updated = await prisma.$transaction(async (tx) => {
     await lockDoctorQueue(tx, doctorId);
 
-    const targetEntry = await tx.queueEntry.findUnique({ where: { id: queueEntryId } });
+    const targetEntry = await tx.queueEntry.findUnique({
+      where: { id: queueEntryId, appointment: { doctorId, patientId: found.appointment.patientId } },
+    });
     if (!targetEntry) throw new ApiError(404, "Queue entry not found");
 
+    if (!targetEntry.checkedInAt || !isSameKstDay(targetEntry.checkedInAt, new Date())) throw new ApiError(409, "Queue entry belongs to a previous day");
     if (targetEntry.status !== "DISAPPEARED") {
       throw new ApiError(
         409,

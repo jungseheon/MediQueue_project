@@ -5,6 +5,7 @@
 const state = {
   appointments: [],
   doctorId: null,
+  stats: null,
   saved: { ...DEFAULT_ALGORITHM_CONFIG }, // 서버에 저장된 설정
   period: "today", // today | week
 };
@@ -14,12 +15,22 @@ const form = $("configForm");
 const FIELDS = Object.keys(DEFAULT_ALGORITHM_CONFIG);
 
 // ---------- 데이터 불러오기 ----------
+let loadVersion = 0;
+const saveButton = form.querySelector('button[type="submit"]');
 async function load() {
+  const version = ++loadVersion;
+  saveButton.disabled = true;
+  state.stats = null;
   try {
-    state.appointments = await Api.getAppointments();
-    fillDoctorSelect();
+    const [appointments, doctors] = await Promise.all([Api.getAppointments(), Api.getDoctors()]);
+    if (version !== loadVersion) return;
+    state.appointments = appointments;
+    state.doctorId = fillDoctorSelect($("doctorSelect"), doctors, state.doctorId);
     if (state.doctorId) {
-      const config = await Api.getConfig(state.doctorId);
+      const [config, stats] = await Promise.all([Api.getConfig(state.doctorId), Api.getStats(state.doctorId)]);
+      if (version !== loadVersion) return;
+      state.stats = stats;
+      saveButton.disabled = false;
       state.saved = { ...DEFAULT_ALGORITHM_CONFIG, ...config };
       fillForm(state.saved);
     }
@@ -27,22 +38,6 @@ async function load() {
   } catch (e) {
     alert("데이터를 불러오지 못했습니다: " + e.message);
   }
-}
-
-// 대시보드와 같은 방식으로 예약 목록의 의사들로 진료실 선택지를 만든다
-function fillDoctorSelect() {
-  const doctors = new Map();
-  state.appointments.forEach((a) => doctors.set(a.doctor.id, a.doctor));
-  const list = [...doctors.values()].sort((a, b) => Number(a.id) - Number(b.id));
-
-  if (!state.doctorId) {
-    const saved = localStorage.getItem("mq.doctorId");
-    state.doctorId = doctors.has(saved) ? saved : list[0] ? list[0].id : null;
-  }
-  $("doctorSelect").innerHTML = list
-    .map((d) => `<option value="${d.id}">${escapeHtml(d.department)} · ${escapeHtml(d.displayName)}</option>`)
-    .join("");
-  $("doctorSelect").value = state.doctorId;
 }
 
 // ---------- 설정 폼 ----------
@@ -76,13 +71,18 @@ form.elements.alpha.oninput = (e) => {
 form.onsubmit = async (e) => {
   e.preventDefault();
   try {
+    if (saveButton.disabled || !state.doctorId) return;
+    const version = loadVersion;
+    saveButton.disabled = true;
     const saved = await Api.saveConfig(state.doctorId, readForm());
+    if (version !== loadVersion) return;
     state.saved = { ...DEFAULT_ALGORITHM_CONFIG, ...saved };
     fillForm(state.saved);
-    renderMonitor();
+    await load();
     alert("저장되었습니다. 이후 대기시간 계산에 적용됩니다.");
   } catch (err) {
     alert("저장하지 못했습니다: " + err.message);
+    await load();
   }
 };
 
@@ -124,7 +124,8 @@ function renderMonitor() {
 
   $("monitorTitle").textContent = window.innerWidth <= 768 ? `모니터링 · ${state.period === "today" ? "오늘" : "최근 7일"}` : "모니터링";
   $("mAvg").textContent = `${tAvg.toFixed(1)}분`;
-  $("mEwma").textContent = "—"; // EWMA 조회 API가 아직 없음
+  const ewma = stat => stat.isDefault ? "기본 " + stat.ewmaMinutes + "분" : stat.ewmaMinutes + "분";
+  $("mEwma").textContent = state.stats ? `초진 ${ewma(state.stats.firstVisit)} · 재진 ${ewma(state.stats.followUp)}` : "—";
   $("mLast").textContent = last ? `${Math.round(serviceMinutes(last.queueEntry))}분` : "—";
   $("mError").textContent = errors.length ? `±${(errors.reduce((s, v) => s + v, 0) / errors.length).toFixed(1)}분` : "—";
 

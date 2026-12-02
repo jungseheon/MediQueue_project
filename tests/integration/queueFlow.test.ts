@@ -167,3 +167,25 @@ describe("GET /api/doctors/:id/service-time-stats", () => {
     expect((await request(app).get("/api/doctors/999999/service-time-stats")).status).toBe(404);
   });
 });
+
+it("완료된 진료를 대기 상태로 되돌려 통계를 중복 집계할 수 없다", async () => {
+  const { entries } = await checkedInQueue(1);
+  await setStatus(entries[0].id, "in_progress");
+  await setStatus(entries[0].id, "completed");
+  expect((await setStatus(entries[0].id, "checked_in")).status).toBe(409);
+  expect((await setStatus(entries[0].id, "in_progress")).status).toBe(409);
+});
+
+it("지난날의 미처리 대기표는 오늘 대기열과 호출에서 제외한다", async () => {
+  const { doctor, entries } = await checkedInQueue(2);
+  await prisma.queueEntry.update({ where: { id: entries[0].id }, data: { checkedInAt: new Date(Date.now() - 86400000) } });
+  const queue = await request(app).get("/api/doctors/" + doctor.id + "/queue");
+  expect(queue.body.data.queue).toHaveLength(1);
+  expect(queue.body.data.queue[0].id).toBe(String(entries[1].id));
+  expect((await request(app).post("/api/queue-entries/" + entries[0].id + "/call")).status).toBe(409);
+  const cancelled = await setStatus(entries[0].id, "cancelled");
+  expect(cancelled.status).toBe(200);
+  const appt = await prisma.appointment.findUniqueOrThrow({ where: { id: entries[0].appointmentId } });
+  expect(appt.status).toBe("CANCELLED");
+
+});
