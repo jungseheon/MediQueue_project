@@ -28,6 +28,7 @@
 | GET | `/api/doctors/:doctorId/queue` | 의사별 대기열 및 예상 대기시간 조회 |
 | GET | `/api/doctors/:doctorId/stream` | 의사별 대기열 변경 실시간 구독 (SSE) |
 | PATCH | `/api/queue-entries/:id/status` | 대기열 상태 변경 및 완료 통계 갱신 |
+| POST | `/api/queue-entries/:id/cancel` | 도착 접수와 예약 취소 |
 | POST | `/api/queue-entries/:id/call` | 환자 호출 기록 및 안내 메시지 반환 |
 | POST | `/api/queue-entries/:id/disappear` | 호출 후 부재 처리 및 순번 조정 |
 | POST | `/api/queue-entries/:id/return` | 부재 환자를 대기열로 복귀 |
@@ -271,12 +272,11 @@ JSON 본문에서 `status`를 지정합니다.
 { "status": "in_progress" }
 ```
 
-이 API는 진료 시작·완료와 직원의 접수 취소에 사용한다. 체크인 전 예약 취소, 체크인, 부재, 복귀에는 각 전용 API를 사용한다. 전용 절차를 건너뛰는 상태 변경은 409를 반환한다.
+이 API는 진료 시작·완료에 사용한다. 직원의 접수 취소는 `POST /api/queue-entries/:id/cancel`을 사용한다. 체크인 전 예약 취소, 체크인, 부재, 복귀에는 각 전용 API를 사용한다. 전용 절차를 건너뛰는 상태 변경은 409를 반환한다.
 
 | 바꿀 상태 | 허용되는 현재 상태 | 추가 조건 |
 |---|---|---|
 | `in_progress` | `checked_in`, `disappeared` | 같은 의사에게 진료 중인 환자가 없어야 함. 부재 환자는 복귀 또는 재호출 후 시작 가능 |
-| `cancelled` | `checked_in`, `disappeared` | 직원이 접수를 취소하면 예약도 취소되며, 지난 날짜에 남은 접수도 정리할 수 있음 |
 | `completed` | `in_progress` | 같은 항목을 두 번 완료할 수 없음 (EWMA 중복 반영 방지) |
 
 - `in_progress`: 현재 시각을 `startedAt`으로 기록합니다.
@@ -295,11 +295,13 @@ curl -i -X PATCH http://localhost:3000/api/queue-entries/1/status \
 
 성공 응답의 `data`는 `updatedEntry`, `updatedEWMA`, `recalculatedQueue`를 포함합니다. 상태를 바꿀 때마다 남은 활성 대기자의 예상 시간을 재계산하여 `recalculatedQueue`에 담아 반환하고, 해당 의사의 SSE 구독자에게 `QUEUE_UPDATED` 이벤트를 보냅니다(3.13). `updatedEWMA`는 `completed`로 변경되면서 실제 진료시간이 반영된 경우에만 갱신된 수치를 반환하며, 그 외 상태 변경에서는 `null`입니다. 알 수 없는 대기 항목은 `404`, 상태 값 형식이 잘못되면 `400`, 허용되지 않은 상태 전환이면 `409`입니다.
 
+`POST /api/queue-entries/:id/cancel`은 `checked_in` 또는 `disappeared` 상태의 접수와 해당 예약을 함께 취소합니다. 지난 날짜에 남은 접수도 정리할 수 있습니다. 응답 형식은 대기열 상태 변경 API와 같습니다.
+
 ### 3.10 환자 호출
 
 `POST /api/queue-entries/:id/call`
 
-`checked_in` 또는 `disappeared` 상태의 대기 항목을 호출합니다. 호출 시 현재 시각을 `called_at`에 기록하지만 대기열 상태는 변경하지 않습니다.
+오늘(KST) 접수한 `checked_in` 또는 `disappeared` 상태의 대기 항목을 호출합니다. 이미 호출한 항목은 409를 반환합니다. 호출 시 현재 시각을 `called_at`에 기록하지만 대기열 상태는 변경하지 않습니다.
 
 ```sh
 curl -i -X POST http://localhost:3000/api/queue-entries/1/call

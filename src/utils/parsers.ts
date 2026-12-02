@@ -20,10 +20,11 @@ export function parseId(value: unknown, field: string): bigint {
 export function parseDate(value: unknown, field: string): Date {
   const invalid = () => new ApiError(400, `${field} must be an ISO date-time with a time zone`);
   if (typeof value !== "string") throw invalid();
-  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(value);
+  const input = value.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(input);
   if (!match) throw invalid();
   const calendarDate = new Date(match[1] + "T00:00:00Z");
-  const date = new Date(value);
+  const date = new Date(input);
   if (!Number.isFinite(date.getTime()) || calendarDate.toISOString().slice(0, 10) !== match[1]) throw invalid();
   return date;
 }

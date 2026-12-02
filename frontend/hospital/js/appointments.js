@@ -280,7 +280,7 @@ document.addEventListener("click", async (e) => {
     if (el.dataset.act === "cancel-queue") {
       if (!confirm(`${appt.patient.displayName} 환자의 접수와 예약을 취소할까요?`)) return;
       el.disabled = true;
-      await Api.setQueueStatus(appt.queueEntry.id, "cancelled");
+      await Api.cancelQueueEntry(appt.queueEntry.id);
     }
     if (el.dataset.act === "check-in") {
       if (!confirm(`${appt.patient.displayName} 환자의 도착을 접수할까요?`)) return;

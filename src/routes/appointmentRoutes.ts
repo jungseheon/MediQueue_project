@@ -153,6 +153,7 @@ router.post("/", async (req, res) => {
   const patientId = owner !== undefined && body.patientId === undefined ? owner : parseId(body.patientId, "patientId");
   if (owner !== undefined && patientId !== owner) throw new ApiError(403, "Patient access denied");
   const scheduledAt = parseDate(body.scheduledAt, "scheduledAt");
+  if (scheduledAt.getTime() <= Date.now()) throw new ApiError(400, "scheduledAt must be in the future");
   if (owner !== undefined) validatePatientBookingTime(scheduledAt);
   const appointment = await prisma.$transaction(async tx => {
     await assertSlotAvailable(tx, doctorId, patientId, scheduledAt);
@@ -176,7 +177,9 @@ router.patch("/:id", async (req, res) => {
     if (patientScope(res) !== undefined && patientScope(res) !== data.patientId) throw new ApiError(403, "Patient access denied");
   }
   if (Object.hasOwn(body, "scheduledAt")) {
-    data.scheduledAt = parseDate(body.scheduledAt, "scheduledAt");
+    const scheduledAt = parseDate(body.scheduledAt, "scheduledAt");
+    if (scheduledAt.getTime() <= Date.now()) throw new ApiError(400, "scheduledAt must be in the future");
+    data.scheduledAt = scheduledAt;
   }
   if (Object.hasOwn(body, "status")) {
     data.status = parseStatus(body.status);
@@ -231,7 +234,6 @@ router.patch("/:id", async (req, res) => {
       }
     } else if (changesDetails && current.queueEntry?.status === "NO_SHOW") {
       // 노쇼된 예약을 다시 잡으면 대기표를 예약 상태로 되돌린다.
-      // 새 예약 시각도 이미 지났다면 노쇼 처리기가 다시 no_show로 바꾼다.
       await transaction.queueEntry.update({
         where: { appointmentId: id },
         data: { status: "BOOKED", queuePosition: 0, disappearCount: 0, checkedInAt: null, calledAt: null, startedAt: null, completedAt: null },

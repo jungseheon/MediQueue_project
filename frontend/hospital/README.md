@@ -9,7 +9,7 @@
 
 ## 사용하는 API
 - 대시보드: `GET /api/appointments`, `GET /api/doctors/:doctorId/queue`, `GET /api/doctors/:doctorId/stream`(SSE), `GET /api/algorithm-config/:doctorId`(예상 진료시간·지연 알림 기준), `PATCH /api/queue-entries/:id/status`(진료 시작·완료), `POST /api/queue-entries/:id/call`(호출), `POST /api/queue-entries/:id/disappear`(부재), `POST /api/queue-entries/:id/return`(복귀)
-- 예약 관리: `GET /api/appointments`, `GET /api/doctors/:doctorId/queue`(예상 시작), `PATCH /api/appointments/:id`(변경), `DELETE /api/appointments/:id`(취소)
+- 예약 관리: `GET /api/appointments`, `GET /api/doctors/:doctorId/queue`(예상 시작), `PATCH /api/appointments/:id`(변경), `DELETE /api/appointments/:id`(예약 취소), `POST /api/queue-entries/:id/cancel`(접수와 예약 취소)
 - 알고리즘 설정: `GET /api/algorithm-config/:doctorId`(조회), `PUT /api/algorithm-config/:doctorId`(저장), `GET /api/appointments`(모니터링용 완료 진료 기록)
 
 ## 현재 진료 환자 카드

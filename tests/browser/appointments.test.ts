@@ -107,6 +107,26 @@ it("환자 예약부터 접수·호출·부재·복귀·진료 완료까지 양�
   await patient.getByText("진료 완료", { exact: true }).waitFor();
 }, 30000);
 
+it("병원 예약 관리에서 접수를 취소하면 접수와 예약이 함께 취소된다", async () => {
+  const me = await createPatient(sample.patient);
+  const patient = await openPage("/#search", me.id);
+  await book(patient);
+  const booked = await prisma.appointment.findFirstOrThrow({ where: { patientId: me.id } });
+
+  const staff = await openPage("/hospital/appointments.html");
+  const row = staff.getByRole("row").filter({ hasText: sample.patient });
+  await row.getByRole("button", { name: "도착 접수" }).click();
+  await row.getByRole("button", { name: "접수 취소" }).click();
+
+  await expect.poll(async () => {
+    const saved = await prisma.appointment.findUniqueOrThrow({
+      where: { id: booked.id },
+      include: { queueEntry: true },
+    });
+    return [saved.status, saved.queueEntry?.status];
+  }).toEqual(["CANCELLED", "CANCELLED"]);
+}, 30000);
+
 it("모바일 화면에서 예약 시각을 변경하고 예약을 취소하면 시간이 다시 열린다", async () => {
   const me = await createPatient(sample.patient);
   const page = await openPage("/#search", me.id, true);

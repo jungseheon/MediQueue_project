@@ -1,7 +1,7 @@
-import { getKstDayRange } from "../utils/time";
 import { Prisma, type QueueStatus } from "@prisma/client";
 import { prisma } from "../prisma";
 import { calculateQueueWaitTimes, type CalculatedResult } from "./calculator";
+import { getKstDayRange } from "../utils/time";
 
 // 대기열에 포함되는 활성 대기 상태들
 export const ACTIVE_WAITING_STATUSES: QueueStatus[] = ["CHECKED_IN", "DISAPPEARED"];
@@ -98,26 +98,29 @@ export async function getFirstVisitMap(
 }
 
 /**
- * 의사의 현재 대기열(checked_in, disappeared)과 각 환자의 예상 시작·지연 시간을 계산한다.
- * 진료 중(in_progress)인 환자가 있으면 그 환자의 초진/재진 예상 시간이 끝나는 시각부터 계산한다.
- * 초진·재진 기본시간, 준비시간, 지연 알림 기준은 의사별 알고리즘 설정을 따른다.
+ * 의사의 당일 현재 대기열(checked_in, disappeared)과 각 환자의 예상 시작·지연 시간을 계산한다.
+ * 이전 날짜의 잔여 대기 항목은 당일 대기열 계산에서 제외한다.
  */
 export async function estimateDoctorQueue(doctorId: bigint, now = new Date()) {
-  const { start, end } = getKstDayRange(now);
   const settings = await getAlgorithmSettings(doctorId);
+  const { start, end } = getKstDayRange(now);
 
   const [entries, inProgress, { firstVisitTime, revisitTime }] = await Promise.all([
     prisma.queueEntry.findMany({
       where: {
-        checkedInAt: { gte: start, lt: end },
         status: { in: ACTIVE_WAITING_STATUSES },
+        checkedInAt: { gte: start, lt: end },
         appointment: { doctorId },
       },
       include: { appointment: true },
       orderBy: [{ queuePosition: "asc" }, { checkedInAt: "asc" }],
     }),
     prisma.queueEntry.findFirst({
-      where: { status: "IN_PROGRESS", appointment: { doctorId } },
+      where: {
+        status: "IN_PROGRESS",
+        startedAt: { gte: start, lt: end },
+        appointment: { doctorId },
+      },
       include: { appointment: true },
       orderBy: { startedAt: "desc" },
     }),

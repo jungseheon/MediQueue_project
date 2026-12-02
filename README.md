@@ -152,6 +152,7 @@ docker exec -i mediqueue-db sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB' < dum
 | GET | `/api/doctors/:doctorId/queue` | 의사별 대기열과 예상 시작·대기·지연 시간 |
 | GET | `/api/doctors/:doctorId/stream` | 의사별 대기열 변경 실시간 구독 (SSE) |
 | PATCH | `/api/queue-entries/:id/status` | 대기 상태 변경, 진료 완료 시 EWMA 갱신 |
+| POST | `/api/queue-entries/:id/cancel` | 도착 접수와 예약 취소 |
 | POST | `/api/queue-entries/:id/call` | 환자 호출 |
 | POST | `/api/queue-entries/:id/disappear` | 호출 후 부재 처리, 순번 미루기 |
 | POST | `/api/queue-entries/:id/return` | 부재 환자 대기열 복귀 |

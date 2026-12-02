@@ -22,6 +22,7 @@ const Api = {
   cancelAppointment: (id) => api(`/api/appointments/${id}`, { method: "DELETE" }),
   getQueue: (doctorId) => api(`/api/doctors/${doctorId}/queue`),
   setQueueStatus: (id, status) => api(`/api/queue-entries/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
+  cancelQueueEntry: (id) => api(`/api/queue-entries/${id}/cancel`, { method: "POST" }),
   call: (id) => api(`/api/queue-entries/${id}/call`, { method: "POST" }),
   disappear: (id) => api(`/api/queue-entries/${id}/disappear`, { method: "POST", body: JSON.stringify({}) }),
   returnToQueue: (id) => api(`/api/queue-entries/${id}/return`, { method: "POST" }),

@@ -75,6 +75,22 @@ describe("parseDate", () => {
   it("숫자 타입 → 400 ApiError", () => {
     expect(() => parseDate(12345, "scheduledAt")).toThrow(ApiError);
   });
+
+  it("KST 오프셋(+09:00)이 포함된 ISO 8601 문자열 파싱", () => {
+    const d = parseDate("2026-11-10T09:30:00+09:00", "scheduledAt");
+    expect(d.toISOString()).toBe("2026-11-10T00:30:00.000Z");
+  });
+
+  it("시간대 오프셋(Z 또는 ±HH:MM)이 없으면 400 ApiError", () => {
+    expect(() => parseDate("2026-11-10T09:30:00", "scheduledAt")).toThrow(ApiError);
+    expect(() => parseDate("2026-11-10", "scheduledAt")).toThrow(ApiError);
+  });
+
+  it("달력상 존재하지 않는 날짜(2월 30일 등) → 400 ApiError", () => {
+    expect(() => parseDate("2026-02-30T09:30:00+09:00", "scheduledAt")).toThrow(ApiError);
+    expect(() => parseDate("2026-04-31T09:30:00Z", "scheduledAt")).toThrow(ApiError);
+  });
+
 });
 
 // ─── parseStatus (AppointmentStatus) ─────────────────────────────────────────
