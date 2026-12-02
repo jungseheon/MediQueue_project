@@ -1,5 +1,14 @@
 import type { QueueStatus } from "@prisma/client";
+import { expect } from "vitest";
 import { prisma } from "../src/prisma";
+
+export function expectErrorResponse(
+  response: { status: number; body: unknown },
+  status: number,
+) {
+  expect(response.status).toBe(status);
+  expect(response.body).toEqual({ error: expect.any(String) });
+}
 
 // 테스트마다 테이블을 비워 격리 보장
 export async function truncateAll() {

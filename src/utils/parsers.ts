@@ -17,12 +17,45 @@ export function parseId(value: unknown, field: string): bigint {
   return BigInt(text);
 }
 
+const ISO_DATETIME_WITH_TZ_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+
 export function parseDate(value: unknown, field: string): Date {
   if (typeof value !== "string" || value.trim() === "") {
-    throw new ApiError(400, `${field} must be a valid date string`);
+    throw new ApiError(400, `${field} must be a valid ISO 8601 date string with timezone`);
   }
 
-  const date = new Date(value);
+  const trimmed = value.trim();
+  const match = ISO_DATETIME_WITH_TZ_REGEX.exec(trimmed);
+  if (!match) {
+    throw new ApiError(
+      400,
+      `${field} must be a valid ISO 8601 date string with timezone (e.g. 2026-11-10T09:30:00+09:00)`,
+    );
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] ? Number(match[6]) : 0;
+
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    throw new ApiError(400, `${field} contains an invalid calendar date or time`);
+  }
+
+  // 2026-02-30처럼 JS Date가 다음 달로 자동 보정하는 날짜 차단
+  const utcCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    utcCheck.getUTCFullYear() !== year ||
+    utcCheck.getUTCMonth() !== month - 1 ||
+    utcCheck.getUTCDate() !== day
+  ) {
+    throw new ApiError(400, `${field} is not a valid calendar date`);
+  }
+
+  const date = new Date(trimmed);
   if (Number.isNaN(date.getTime())) {
     throw new ApiError(400, `${field} must be a valid date string`);
   }
