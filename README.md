@@ -84,7 +84,8 @@ curl http://localhost:3000/health   # DB 연결 확인
 ### 4. 테스트
 
 ~~~sh
-npm test               # 백엔드 단위·통합 테스트 (DB 컨테이너 필요, 테스트용 mq_test DB를 만들고 지움)
+npm test               # 백엔드 단위·통합 테스트 (DB 컨테이너 필요, 실행마다 고유한 임시 DB를 만들고 지움)
+npm run test:unit      # DB 없이 백엔드 단위 테스트
 npm run test:patient   # 환자용 화면 테스트
 ~~~
 
