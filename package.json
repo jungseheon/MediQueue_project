@@ -4,6 +4,7 @@
   "description": "숭실대 오픈소스기반기초설계 7조",
   "scripts": {
     "dev:patient": "node frontend/server.mjs",
+    "test:browser": "vitest run --mode browser",
     "test:patient": "node --test frontend/tests/*.test.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -31,6 +32,7 @@
     "@types/node": "^26.6.5",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
+    "playwright": "^1.65.2",
     "prisma": "^7.10.1",
     "supertest": "^7.3.2",
     "tsx": "^4.23.15",

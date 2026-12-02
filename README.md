@@ -110,6 +110,13 @@ npm run test:unit      # DB 없이 백엔드 단위 테스트
 npm run test:patient   # 환자용 화면 테스트
 ~~~
 
+브라우저 검사는 실행마다 별도 PostgreSQL DB를 만들고 Chromium과 WebKit에서 같은 시나리오를 실행한다. 사용자별 브라우저 세션에 테스트용 인증 헤더를 설정한다. 환자·의사와 예약 시각은 HL7의 공개 예제에서 가져오며, 서버와 브라우저의 시계를 예약 5분 전으로 맞춘다. [HL7 FHIR R4 예약 예제](https://hl7.org/fhir/R4/appointment-example.json.html)
+
+~~~sh
+npx playwright install --only-shell chromium webkit
+npm run test:browser
+~~~
+
 ## 스키마 변경
 
 스키마는 `prisma/migrations`의 migration으로만 만든다(`prisma db push`는 사용하지 않는다).
