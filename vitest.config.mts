@@ -16,6 +16,8 @@ export default defineConfig({
           include: ["tests/integration/**/*.test.ts"],
           globalSetup: ["./tests/globalSetup.ts"],
           env: {
+            AUTH_PROXY_SECRET: "",
+            CLINIC_BOOKING_TIMES: "13:30,14:30",
             DATABASE_URL: process.env.DATABASE_URL ? withDatabase(process.env.DATABASE_URL, name) : "",
           },
         },

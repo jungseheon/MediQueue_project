@@ -10,7 +10,7 @@ export function parseId(value: unknown, field: string): bigint {
       : value;
 
   // PostgreSQL BIGINT 최댓값을 넘는 ID는 DB 오류(500) 대신 400으로 처리
-  if (typeof text !== "string" || !/^[1-9]\d*$/.test(text) || BigInt(text) > MAX_BIGINT) {
+  if (typeof text !== "string" || text.length > 19 || !/^[1-9]\d*$/.test(text) || BigInt(text) > MAX_BIGINT) {
     throw new ApiError(400, `${field} must be a positive integer`);
   }
 
@@ -18,15 +18,13 @@ export function parseId(value: unknown, field: string): bigint {
 }
 
 export function parseDate(value: unknown, field: string): Date {
-  if (typeof value !== "string" || value.trim() === "") {
-    throw new ApiError(400, `${field} must be a valid date string`);
-  }
-
+  const invalid = () => new ApiError(400, `${field} must be an ISO date-time with a time zone`);
+  if (typeof value !== "string") throw invalid();
+  const match = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(value);
+  if (!match) throw invalid();
+  const calendarDate = new Date(match[1] + "T00:00:00Z");
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    throw new ApiError(400, `${field} must be a valid date string`);
-  }
-
+  if (!Number.isFinite(date.getTime()) || calendarDate.toISOString().slice(0, 10) !== match[1]) throw invalid();
   return date;
 }
 

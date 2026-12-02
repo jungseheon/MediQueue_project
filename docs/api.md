@@ -11,6 +11,8 @@
 - 예약 조회 결과의 상태 문자열은 소문자로 반환됩니다.
 - 일반적인 오류 응답 형식은 `{ "error": "오류 설명" }`입니다.
 
+운영 인증은 README의 인증 프록시 설정을 따른다. 환자는 의사 목록·상세, 시간대별 예약 현황, 본인 프로필과 본인 예약을 이용할 수 있다. 개별 예약의 소유자가 다르면 404, 직원 전용 기능은 403, 프록시 인증이 없으면 401을 반환한다. 쓰기 요청에는 `X-Requested-With: MediQueue` 헤더가 필요하다. 아래 curl 예시는 로컬 시연 모드용이다.
+
 ## 2. API 목록
 
 | Method | Path | 기능 |
@@ -37,6 +39,8 @@
 | PATCH | `/api/doctors/:id` | 의사 정보 수정 |
 | DELETE | `/api/doctors/:id` | 의사 삭제 (예약이 없을 때만) |
 | GET | `/api/doctors/:id/service-time-stats` | 의사별 초진·재진 EWMA(현재 예상 진료시간) 조회 |
+| GET | `/api/doctors/:id/booked-slots?date=YYYY-MM-DD` | 한국 시간 기준 해당 날짜의 점유 시간 목록. 각 항목은 `scheduledAt`과 `appointmentId`를 담고, 다른 환자의 예약 번호는 환자 응답에서 `null`이다. |
+| GET | `/api/patients/me` | 세션에 연결된 환자의 번호, 이름, 기관 정보, 한국 시간 예약 시각 목록(`bookingTimes`). 로컬 시연은 샘플 환자 4번을 사용한다. |
 | GET | `/api/patients` | 환자 목록 조회 (`name` 검색) |
 | GET | `/api/patients/:id` | 환자 상세 조회 |
 | POST | `/api/patients` | 환자 등록 |
@@ -129,6 +133,8 @@ curl -i http://localhost:3000/api/appointments/1
 | `doctorId` | 양의 정수 또는 숫자 문자열 | 기존 의사의 ID |
 | `patientId` | 양의 정수 또는 숫자 문자열 | 기존 환자의 ID |
 | `scheduledAt` | ISO 8601 문자열 | 예약 일시 |
+
+환자 세션의 예약은 기관이 개방한 미래 시각으로 등록·변경하며, `patientId`를 생략하면 세션의 환자를 사용한다. 등록 또는 변경 시 같은 의사나 같은 환자가 이미 같은 분에 활성 예약을 가지고 있으면 409를 반환한다. 취소·완료·노쇼된 예약은 시간대를 점유하지 않는다.
 
 새 예약은 `booked` 상태로 생성됩니다. `status`는 요청에서 지정하지 않습니다.
 
@@ -382,7 +388,7 @@ data: {"type":"PATIENT_CALLED","queueEntry":{"id":"2","appointmentId":"2","queue
   - `alertTargets`: `recalculatedQueue` 중 지연 시간이 의사별 알고리즘 설정(3.14)의 `delayThreshold`(설정이 없으면 10분) 이상(`isAlertTriggered: true`)인 항목만 추린 배열입니다.
 - `PATIENT_CALLED`: 환자 호출 시 대기열 재계산 없이 호출된 대기 항목 요약(`queueEntry`: `id`, `appointmentId`, `queuePosition`, `status`)과 안내 메시지(`callMessage`)만 전송합니다.
 
-브라우저에서는 `new EventSource("http://localhost:3000/api/doctors/1/stream")`로 구독하며, 페이지를 벗어나거나 진료실을 바꿀 때는 `close()`로 기존 연결을 종료합니다. 잘못된 `doctorId` 형식은 `400 Bad Request`입니다.
+브라우저에서는 `new EventSource("/api/doctors/1/stream")`로 구독하며, 페이지를 벗어나거나 진료실을 바꿀 때는 `close()`로 기존 연결을 종료합니다. 잘못된 `doctorId` 형식은 `400 Bad Request`입니다.
 
 ### 3.14 의사별 알고리즘 설정 조회
 
@@ -590,6 +596,8 @@ curl -i http://localhost:3000/api/doctors/1/service-time-stats
 | `200 OK` | 조회 또는 변경 성공 |
 | `201 Created` | 예약·의사·환자 생성 성공 |
 | `400 Bad Request` | 잘못된 ID·날짜·상태·본문(JSON 형식 오류 포함) 또는 존재하지 않는 의사/환자 참조 |
+| `401 Unauthorized` | 인증 프록시 자격 증명 확인 실패 |
+| `403 Forbidden` | 역할·소유자 범위 위반 또는 쓰기 요청 헤더 누락 |
 | `404 Not Found` | 예약, 의사, 환자 또는 대기 항목을 찾을 수 없음 |
 | `409 Conflict` | 현재 상태에서 허용되지 않는 체크인·취소·호출 등의 요청, 예약이 있는 의사·환자 삭제 |
 | `500 Internal Server Error` | 처리되지 않은 서버 오류 |

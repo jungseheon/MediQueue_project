@@ -1,9 +1,11 @@
+import { patientScope, staffOnly } from "../middleware/access";
+import { assertSlotAvailable, lockAppointment, validatePatientBookingTime } from "../services/booking";
 import { Router } from "express";
 import { Prisma, QueueStatus, type Appointment, type QueueEntry } from "@prisma/client";
 import { prisma } from "../prisma";
 import { ApiError } from "../errors/apiError";
 import { parseBody, parseDate, parseId, parseStatus } from "../utils/parsers";
-import { processNoShows } from "../services/noShowProcessor";
+import { NO_SHOW_GRACE_PERIOD_MS, processNoShows } from "../services/noShowProcessor";
 import {
   ACTIVE_WAITING_STATUSES,
   estimateDoctorQueue,
@@ -52,9 +54,7 @@ function serializeAppointment(appointment: AppointmentRecord) {
 
 // GET /api/appointments
 router.get("/", async (req, res) => {
-  await processNoShows();
-
-  const where: Prisma.AppointmentWhereInput = {};
+  const where: { doctorId?: bigint; patientId?: bigint; status?: Appointment["status"] } = {};
   if (req.query.doctorId !== undefined) {
     where.doctorId = parseId(req.query.doctorId, "doctorId");
   }
@@ -65,6 +65,13 @@ router.get("/", async (req, res) => {
     where.status = parseStatus(req.query.status);
   }
 
+  const owner = patientScope(res);
+  if (owner !== undefined) {
+    if (where.patientId !== undefined && where.patientId !== owner) throw new ApiError(403, "Patient access denied");
+    where.patientId = owner;
+  }
+
+  if (where.status !== "CANCELLED") await processNoShows(new Date(), where);
   const appointments = await prisma.appointment.findMany({
     where,
     include: appointmentInclude,
@@ -77,9 +84,9 @@ router.get("/", async (req, res) => {
 // GET /api/appointments/:id
 router.get("/:id", async (req, res) => {
   const id = parseId(req.params.id, "id");
-  await processNoShows();
+  await processNoShows(new Date(), { id, patientId: patientScope(res) });
   const appointment = await prisma.appointment.findUnique({
-    where: { id },
+    where: { id, patientId: patientScope(res) },
     include: appointmentInclude,
   });
 
@@ -92,10 +99,10 @@ router.get("/:id", async (req, res) => {
 router.get("/:id/wait", async (req, res) => {
   const id = parseId(req.params.id, "id");
   const now = new Date();
-  await processNoShows(now);
+  await processNoShows(now, { id, patientId: patientScope(res) });
 
   const appointment = await prisma.appointment.findUnique({
-    where: { id },
+    where: { id, patientId: patientScope(res) },
     include: { doctor: true, queueEntry: true },
   });
   if (!appointment) throw new ApiError(404, "Appointment not found");
@@ -141,13 +148,15 @@ router.get("/:id/wait", async (req, res) => {
 // POST /api/appointments
 router.post("/", async (req, res) => {
   const body = parseBody(req.body);
-  const appointment = await prisma.appointment.create({
-    data: {
-      doctorId: parseId(body.doctorId, "doctorId"),
-      patientId: parseId(body.patientId, "patientId"),
-      scheduledAt: parseDate(body.scheduledAt, "scheduledAt"),
-    },
-    include: appointmentInclude,
+  const owner = patientScope(res);
+  const doctorId = parseId(body.doctorId, "doctorId");
+  const patientId = owner !== undefined && body.patientId === undefined ? owner : parseId(body.patientId, "patientId");
+  if (owner !== undefined && patientId !== owner) throw new ApiError(403, "Patient access denied");
+  const scheduledAt = parseDate(body.scheduledAt, "scheduledAt");
+  if (owner !== undefined) validatePatientBookingTime(scheduledAt);
+  const appointment = await prisma.$transaction(async tx => {
+    await assertSlotAvailable(tx, doctorId, patientId, scheduledAt);
+    return tx.appointment.create({ data: { doctorId, patientId, scheduledAt }, include: appointmentInclude });
   });
 
   res.status(201).json({ data: serializeAppointment(appointment) });
@@ -157,13 +166,14 @@ router.post("/", async (req, res) => {
 router.patch("/:id", async (req, res) => {
   const id = parseId(req.params.id, "id");
   const body = parseBody(req.body);
-  const data: Prisma.AppointmentUncheckedUpdateInput = {};
+  const data: { doctorId?: bigint; patientId?: bigint; scheduledAt?: Date; status?: Appointment["status"] } = {};
 
   if (Object.hasOwn(body, "doctorId")) {
     data.doctorId = parseId(body.doctorId, "doctorId");
   }
   if (Object.hasOwn(body, "patientId")) {
     data.patientId = parseId(body.patientId, "patientId");
+    if (patientScope(res) !== undefined && patientScope(res) !== data.patientId) throw new ApiError(403, "Patient access denied");
   }
   if (Object.hasOwn(body, "scheduledAt")) {
     data.scheduledAt = parseDate(body.scheduledAt, "scheduledAt");
@@ -176,8 +186,10 @@ router.patch("/:id", async (req, res) => {
   }
 
   const appointment = await prisma.$transaction(async (transaction) => {
+    const owner = patientScope(res);
+    await lockAppointment(transaction, id, owner);
     const current = await transaction.appointment.findUnique({
-      where: { id },
+      where: { id, patientId: owner },
       include: { queueEntry: true },
     });
     if (!current) throw new ApiError(404, "Appointment not found");
@@ -205,6 +217,11 @@ router.patch("/:id", async (req, res) => {
       );
     }
 
+    if (changesDetails && data.status !== "CANCELLED") {
+      if (owner !== undefined) validatePatientBookingTime(data.scheduledAt ?? current.scheduledAt);
+      await assertSlotAvailable(transaction, data.doctorId ?? current.doctorId, data.patientId ?? current.patientId,
+        data.scheduledAt ?? current.scheduledAt, id);
+    }
     if (data.status === "CANCELLED" && current.queueEntry) {
       if (current.queueEntry.status !== "CANCELLED") {
         await transaction.queueEntry.update({
@@ -217,7 +234,7 @@ router.patch("/:id", async (req, res) => {
       // 새 예약 시각도 이미 지났다면 노쇼 처리기가 다시 no_show로 바꾼다.
       await transaction.queueEntry.update({
         where: { appointmentId: id },
-        data: { status: "BOOKED", queuePosition: 0 },
+        data: { status: "BOOKED", queuePosition: 0, disappearCount: 0, checkedInAt: null, calledAt: null, startedAt: null, completedAt: null },
       });
     }
 
@@ -235,8 +252,10 @@ router.patch("/:id", async (req, res) => {
 router.delete("/:id", async (req, res) => {
   const id = parseId(req.params.id, "id");
   const appointment = await prisma.$transaction(async (transaction) => {
+    const owner = patientScope(res);
+    await lockAppointment(transaction, id, owner);
     const current = await transaction.appointment.findUnique({
-      where: { id },
+      where: { id, patientId: owner },
       include: { queueEntry: true },
     });
     if (!current) throw new ApiError(404, "Appointment not found");
@@ -264,17 +283,13 @@ router.delete("/:id", async (req, res) => {
 });
 
 // POST /api/appointments/:id/check-in
-router.post("/:id/check-in", async (req, res) => {
+router.post("/:id/check-in", staffOnly, async (req, res) => {
   const id = parseId(req.params.id, "id");
   const now = new Date();
-  await processNoShows(now);
-
-  const found = await prisma.appointment.findUnique({ where: { id } });
-  if (!found) throw new ApiError(404, "Appointment not found");
+  await processNoShows(now, { id, patientId: patientScope(res) });
 
   const result = await prisma.$transaction(async (tx) => {
-    // 같은 의사에게 동시에 체크인해도 순번이 겹치지 않도록 잠금
-    await lockDoctorQueue(tx, found.doctorId);
+    await lockAppointment(tx, id);
 
     // 1. 예약 정보 확인
     const appointment = await tx.appointment.findUnique({
@@ -289,9 +304,7 @@ router.post("/:id/check-in", async (req, res) => {
     if (appointment.status === "CANCELLED") {
       throw new ApiError(409, "Cannot check in a cancelled appointment");
     }
-    if (appointment.doctorId !== found.doctorId) {
-      throw new ApiError(409, "Appointment was modified during check-in. Please retry");
-    }
+    await lockDoctorQueue(tx, appointment.doctorId);
     // 오늘(KST) 예약만 체크인할 수 있다. 다른 날 예약이 오늘 대기열에 들어가는 것을 막는다.
     if (!isSameKstDay(appointment.scheduledAt, now)) {
       throw new ApiError(409, "Only today's appointments can be checked in");
@@ -309,6 +322,10 @@ router.post("/:id/check-in", async (req, res) => {
           `Cannot check in an appointment with status '${appointment.queueEntry.status.toLowerCase()}'`,
         );
       }
+    }
+
+    if (appointment.scheduledAt.getTime() <= now.getTime() - NO_SHOW_GRACE_PERIOD_MS) {
+      throw new ApiError(409, "Check-in grace period has expired");
     }
 
     // 2. 당일(KST) 해당 의사의 최대 queuePosition 조회 후 +1 순번 부여 (1부터 시작)
@@ -365,7 +382,7 @@ router.post("/:id/check-in", async (req, res) => {
   });
 
   // 체크인 후 남은 대기자의 예상 시간 재계산 및 SSE 브로드캐스트
-  await broadcastDoctorQueue(found.doctorId, { now});
+  await broadcastDoctorQueue(BigInt(result.appointment.doctorId), { now });
 
   res.status(200).json({ data: result });
 });

@@ -1,3 +1,4 @@
+import { protectedMode } from "./middleware/access";
 import app from "./app";
 import { prisma } from "./prisma";
 import { processNoShows } from "./services/noShowProcessor";
@@ -13,7 +14,7 @@ function runNoShows() {
 const noShowTimer = setInterval(runNoShows, 30_000);
 runNoShows();
 
-const server = app.listen(port, "0.0.0.0", () => {
+const server = app.listen(port, protectedMode ? (process.env.HOST ?? "127.0.0.1") : "127.0.0.1", () => {
   console.log(`MediQueue API listening on port ${port}`);
 });
 

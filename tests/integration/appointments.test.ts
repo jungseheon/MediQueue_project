@@ -208,3 +208,45 @@ describe("POST /api/appointments/:id/check-in", () => {
     expect((await prisma.queueEntry.findUnique({ where: { appointmentId: late.id } }))?.status).toBe("NO_SHOW");
   });
 });
+
+describe("예약 충돌 처리", () => {
+  it.each(["doctor", "patient"])("동일 %s의 같은 분에는 한 건만 확정하고 취소 후 재예약할 수 있다", async key => {
+    const { doctor, patient } = await setup();
+    const otherDoctor = await createDoctor();
+    const otherPatient = await createPatient("환자2");
+    const start = new Date(Date.now() + HOUR);
+    start.setUTCSeconds(0, 0);
+    const first = { doctorId: String(doctor.id), patientId: String(patient.id), scheduledAt: start.toISOString() };
+    const second = {
+      doctorId: String(key === "doctor" ? doctor.id : otherDoctor.id),
+      patientId: String(key === "patient" ? patient.id : otherPatient.id),
+      scheduledAt: new Date(start.getTime() + 1000).toISOString(),
+    };
+    const results = await Promise.all([first, second].map(body => request(app).post("/api/appointments").send(body)));
+    expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+
+    const id = results.find(r => r.status === 201)!.body.data.id;
+    const next = await request(app).post("/api/appointments").send({ ...first, scheduledAt: new Date(start.getTime() + HOUR).toISOString() });
+    expect(next.status).toBe(201);
+    const move = () => request(app).patch("/api/appointments/" + next.body.data.id).send({ scheduledAt: start.toISOString() });
+    expect((await move()).status).toBe(409);
+    expect((await request(app).delete("/api/appointments/" + id)).status).toBe(200);
+    expect((await move()).status).toBe(200);
+  });
+
+  it("취소와 체크인이 동시에 실행돼도 예약과 대기표 상태가 일치한다", async () => {
+    const { doctor, patient } = await setup();
+    const appt = await createAppointment(doctor.id, patient.id, new Date());
+    const path = "/api/appointments/" + appt.id;
+    const [cancel, checkIn] = await Promise.all([request(app).delete(path), request(app).post(path + "/check-in")]);
+    expect([cancel.status, checkIn.status].sort()).toEqual([200, 409]);
+    const saved = await prisma.appointment.findUniqueOrThrow({ where: { id: appt.id }, include: { queueEntry: true } });
+    if (cancel.status === 200) {
+      expect(saved.status).toBe("CANCELLED");
+      expect(saved.queueEntry).toBeNull();
+    } else {
+      expect(saved.status).toBe("BOOKED");
+      expect(saved.queueEntry?.status).toBe("CHECKED_IN");
+    }
+  });
+});

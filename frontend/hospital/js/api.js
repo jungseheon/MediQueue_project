@@ -1,9 +1,11 @@
 // 백엔드 API 호출 및 공통 함수 (README의 API 명세 기준)
-const API_BASE = "http://localhost:3000";
+if (location.protocol === "file:") {
+  location.replace("http://localhost:3000/hospital/" + location.pathname.split("/").pop());
+}
 
 async function api(path, options = {}) {
-  const res = await fetch(API_BASE + path, {
-    headers: { "Content-Type": "application/json" },
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json", "X-Requested-With": "MediQueue" },
     ...options,
   });
   const body = await res.json().catch(() => ({}));
@@ -20,7 +22,7 @@ const Api = {
   call: (id) => api(`/api/queue-entries/${id}/call`, { method: "POST" }),
   disappear: (id) => api(`/api/queue-entries/${id}/disappear`, { method: "POST", body: JSON.stringify({}) }),
   returnToQueue: (id) => api(`/api/queue-entries/${id}/return`, { method: "POST" }),
-  subscribeQueue: (doctorId) => new EventSource(`${API_BASE}/api/doctors/${doctorId}/stream`),
+  subscribeQueue: (doctorId) => new EventSource(`/api/doctors/${doctorId}/stream`),
   getConfig: (doctorId) => api(`/api/algorithm-config/${doctorId}`),
   saveConfig: (doctorId, data) => api(`/api/algorithm-config/${doctorId}`, { method: "PUT", body: JSON.stringify(data) }),
 };

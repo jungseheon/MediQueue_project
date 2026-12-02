@@ -54,6 +54,9 @@ model Appointment {
   patient    Patient     @relation(fields: [patientId], references: [id])
   queueEntry QueueEntry?
 
+  @@index([doctorId, scheduledAt])
+  @@index([patientId, scheduledAt])
+  @@index([status, scheduledAt])
   @@map("appointments")
 }
 

@@ -1,3 +1,6 @@
+import { activeBooking } from "../services/booking";
+import { patientScope, staffOnly } from "../middleware/access";
+import { getKstDayRange } from "../utils/time";
 import { Router } from "express";
 import type { Doctor, Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
@@ -29,6 +32,27 @@ router.get("/:id", async (req, res) => {
   if (!doctor) throw new ApiError(404, "Doctor not found");
   res.json({ data: serializeDoctor(doctor) });
 });
+
+router.get("/:id/booked-slots", async (req, res) => {
+  const doctorId = parseId(req.params.id, "doctorId");
+  const date = req.query.date;
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new ApiError(400, "Invalid date");
+  const noon = new Date(date + "T12:00:00+09:00");
+  if (!Number.isFinite(noon.getTime()) || noon.toISOString().slice(0, 10) !== date) throw new ApiError(400, "Invalid date");
+  const { start, end } = getKstDayRange(noon);
+  const slots = await prisma.appointment.findMany({
+    where: { ...activeBooking, doctorId, scheduledAt: { gte: start, lt: end } },
+    select: { id: true, patientId: true, scheduledAt: true },
+    orderBy: { scheduledAt: "asc" },
+  });
+  const owner = patientScope(res);
+  res.json({ data: slots.map(slot => ({
+    scheduledAt: slot.scheduledAt,
+    appointmentId: owner === undefined || owner === slot.patientId ? slot.id.toString() : null,
+  })) });
+});
+
+router.use(staffOnly);
 
 // GET /api/doctors/:id/service-time-stats
 // 초진·재진 EWMA(현재 예상 진료시간)를 조회한다. 아직 완료된 진료가 없어 통계가 없으면
@@ -99,8 +123,8 @@ router.delete("/:id", async (req, res) => {
   const id = parseId(req.params.id, "id");
 
   const doctor = await prisma.$transaction(async (tx) => {
-    const found = await tx.doctor.findUnique({ where: { id } });
-    if (!found) throw new ApiError(404, "Doctor not found");
+    const found = await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM doctors WHERE id = ${id} FOR UPDATE`;
+    if (!found.length) throw new ApiError(404, "Doctor not found");
 
     if ((await tx.appointment.count({ where: { doctorId: id } })) > 0) {
       throw new ApiError(409, "Cannot delete a doctor who has appointments");

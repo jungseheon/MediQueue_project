@@ -1,4 +1,5 @@
-import cors from "cors";
+import path from "node:path";
+import { authenticate, staffOnly } from "./middleware/access";
 import express, { type ErrorRequestHandler } from "express";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
@@ -11,7 +12,8 @@ import patientRoutes from "./routes/patientRoutes";
 
 const app = express();
 
-app.use(cors());
+app.disable("x-powered-by");
+app.use("/api", authenticate);
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
@@ -29,8 +31,15 @@ app.get("/health", async (_req, res) => {
 app.use("/api/appointments", appointmentRoutes);
 app.use("/api/doctors", doctorRoutes);
 app.use("/api/patients", patientRoutes);
-app.use("/api", queueRoutes);
-app.use("/api", algorithmConfigRoutes);
+app.use("/api", staffOnly, queueRoutes, algorithmConfigRoutes);
+
+const frontend = path.resolve(__dirname, "../frontend");
+app.use("/hospital", express.static(path.join(frontend, "hospital")));
+for (const asset of ["index.html", "style.css", "app.js", "api.mjs", "model.mjs"]) {
+  app.get(asset === "index.html" ? ["/", "/index.html"] : "/" + asset, (_req, res) => {
+    res.sendFile(path.join(frontend, asset));
+  });
+}
 
 // Global Error Handler
 const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {

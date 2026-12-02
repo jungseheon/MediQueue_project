@@ -73,13 +73,34 @@ npm run db:demo
 
 ~~~sh
 npm run dev           # API 서버 http://localhost:3000
-npm run dev:patient   # 환자용 화면 http://localhost:5173
+# 환자 화면 http://localhost:3000/
+# 병원 화면 http://localhost:3000/hospital/dashboard.html
 curl http://localhost:3000/health   # DB 연결 확인
 ~~~
 
-병원용 화면은 API 서버를 켠 뒤 `frontend/hospital/dashboard.html`(대기열 대시보드), `frontend/hospital/appointments.html`(예약 관리), `frontend/hospital/settings.html`(예측 알고리즘 설정)을 브라우저로 연다.
+환자·병원 화면과 API는 같은 서버에서 제공한다. 기존 `npm run dev:patient` 주소(5173)는 환자 화면으로 연결된다. 로컬 시연 모드는 루프백 주소에서만 실행된다.
 
-빌드 후 실행은 `npm run build && npm start`. 종료는 `Ctrl+C`, DB 컨테이너는 `docker compose stop db`.
+### 운영 실행
+
+단일 의료기관을 기준으로, 로그인과 세션 만료는 기관의 인증 프록시가 담당한다. 프록시에서 HTTPS를 종료하고 화면과 `/api`를 같은 호스트로 전달한다. 외부 요청에 포함된 모든 `X-MediQueue-*` 헤더는 제거하고, 인증에 성공한 요청에 다음 헤더를 새로 설정한다.
+
+| 프록시가 설정할 헤더 | 값 |
+| --- | --- |
+| `X-MediQueue-Secret` | API와 프록시만 공유하는 `AUTH_PROXY_SECRET` 값 |
+| `X-MediQueue-Role` | 기관 직원은 `staff`, 환자는 `patient` |
+| `X-MediQueue-Patient` | 환자 세션에 연결된 `patients.id`. 직원 요청에서는 생략 |
+
+`AUTH_PROXY_SECRET`에 최소 32바이트의 난수를 설정하고 `NODE_ENV=production`으로 실행한다. `CLINIC_NAME`과 `CLINIC_AREA`는 환자에게 표시할 기관명과 지역이다. 환자에게 개방할 매일의 한국 시간 예약 시각은 `CLINIC_BOOKING_TIMES`에 쉼표로 구분해 설정한다. 기본값은 13:30부터 15:30까지 30분 간격이다. 기본 바인딩은 `127.0.0.1`이다. 별도 컨테이너를 사용할 때는 `HOST`를 설정하고 API 포트에 인증 프록시만 접근하도록 네트워크를 구성한다. 브라우저는 쓰기 요청에 `X-Requested-With: MediQueue`를 보낸다. 프록시는 이 헤더를 그대로 전달한다.
+
+~~~sh
+npm ci
+npx prisma generate
+npm run db:migrate
+npm run build
+npm start
+~~~
+
+현재 SSE 구독은 서버 프로세스별로 유지되므로 실시간 운영은 API 프로세스 한 개를 기준으로 한다. 프록시에서 SSE 응답 버퍼링을 끄고 스트림의 최대 연결 시간을 로그인 세션 정책에 맞춘다.
 
 ### 4. 테스트
 
