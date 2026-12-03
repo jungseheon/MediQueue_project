@@ -1,9 +1,11 @@
 // 백엔드 API 호출 및 공통 함수 (README의 API 명세 기준)
-const API_BASE = "http://localhost:3000";
+if (location.protocol === "file:") {
+  location.replace("http://localhost:3000/hospital/" + location.pathname.split("/").pop());
+}
 
 async function api(path, options = {}) {
-  const res = await fetch(API_BASE + path, {
-    headers: { "Content-Type": "application/json" },
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json", "X-Requested-With": "MediQueue" },
     ...options,
   });
   const body = await res.json().catch(() => ({}));
@@ -12,15 +14,19 @@ async function api(path, options = {}) {
 }
 
 const Api = {
+  getDoctors: () => api("/api/doctors"),
+  getStats: id => api(`/api/doctors/${id}/service-time-stats`),
+  checkIn: id => api(`/api/appointments/${id}/check-in`, { method: "POST" }),
   getAppointments: () => api("/api/appointments"),
   updateAppointment: (id, data) => api(`/api/appointments/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
   cancelAppointment: (id) => api(`/api/appointments/${id}`, { method: "DELETE" }),
   getQueue: (doctorId) => api(`/api/doctors/${doctorId}/queue`),
   setQueueStatus: (id, status) => api(`/api/queue-entries/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) }),
+  cancelQueueEntry: (id) => api(`/api/queue-entries/${id}/cancel`, { method: "POST" }),
   call: (id) => api(`/api/queue-entries/${id}/call`, { method: "POST" }),
   disappear: (id) => api(`/api/queue-entries/${id}/disappear`, { method: "POST", body: JSON.stringify({}) }),
   returnToQueue: (id) => api(`/api/queue-entries/${id}/return`, { method: "POST" }),
-  subscribeQueue: (doctorId) => new EventSource(`${API_BASE}/api/doctors/${doctorId}/stream`),
+  subscribeQueue: (doctorId) => new EventSource(`/api/doctors/${doctorId}/stream`),
   getConfig: (doctorId) => api(`/api/algorithm-config/${doctorId}`),
   saveConfig: (doctorId, data) => api(`/api/algorithm-config/${doctorId}`, { method: "PUT", body: JSON.stringify(data) }),
 };
@@ -124,4 +130,11 @@ function patientName(appt) {
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function fillDoctorSelect(select, doctors, currentId) {
+  const preferred = currentId || localStorage.getItem("mq.doctorId");
+  select.replaceChildren(...doctors.map(d => new Option(d.department + " · " + d.displayName, d.id)));
+  if (doctors.some(d => d.id === preferred)) select.value = preferred;
+  return select.value || null;
 }

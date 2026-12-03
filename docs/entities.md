@@ -39,6 +39,8 @@ Attribute(저장해야할 Data type)
     - booked
     - cancelled
 
+예약 조회 인덱스는 `(doctor_id, scheduled_at)`, `(patient_id, scheduled_at)`, `(status, scheduled_at)`이다.
+
 ### 4. queue_entries
 - **id(BIGINT)**
     대기 항목 고유 번호 (기본키)

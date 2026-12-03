@@ -11,6 +11,8 @@
 - 예약 조회 결과의 상태 문자열은 소문자로 반환됩니다.
 - 일반적인 오류 응답 형식은 `{ "error": "오류 설명" }`입니다.
 
+운영 인증은 README의 인증 프록시 설정을 따른다. 환자는 의사 목록·상세, 시간대별 예약 현황, 본인 프로필과 본인 예약을 이용할 수 있다. 개별 예약의 소유자가 다르면 404, 직원 전용 기능은 403, 프록시 인증이 없으면 401을 반환한다. 쓰기 요청에는 `X-Requested-With: MediQueue` 헤더가 필요하다. 아래 curl 예시는 로컬 시연 모드용이다.
+
 ## 2. API 목록
 
 | Method | Path | 기능 |
@@ -26,6 +28,7 @@
 | GET | `/api/doctors/:doctorId/queue` | 의사별 대기열 및 예상 대기시간 조회 |
 | GET | `/api/doctors/:doctorId/stream` | 의사별 대기열 변경 실시간 구독 (SSE) |
 | PATCH | `/api/queue-entries/:id/status` | 대기열 상태 변경 및 완료 통계 갱신 |
+| POST | `/api/queue-entries/:id/cancel` | 도착 접수와 예약 취소 |
 | POST | `/api/queue-entries/:id/call` | 환자 호출 기록 및 안내 메시지 반환 |
 | POST | `/api/queue-entries/:id/disappear` | 호출 후 부재 처리 및 순번 조정 |
 | POST | `/api/queue-entries/:id/return` | 부재 환자를 대기열로 복귀 |
@@ -37,6 +40,8 @@
 | PATCH | `/api/doctors/:id` | 의사 정보 수정 |
 | DELETE | `/api/doctors/:id` | 의사 삭제 (예약이 없을 때만) |
 | GET | `/api/doctors/:id/service-time-stats` | 의사별 초진·재진 EWMA(현재 예상 진료시간) 조회 |
+| GET | `/api/doctors/:id/booked-slots?date=YYYY-MM-DD` | 한국 시간 기준 해당 날짜의 점유 시간 목록. 각 항목은 `scheduledAt`과 `appointmentId`를 담고, 다른 환자의 예약 번호는 환자 응답에서 `null`이다. |
+| GET | `/api/patients/me` | 세션에 연결된 환자의 번호, 이름, 기관 정보, 한국 시간 예약 시각 목록(`bookingTimes`). 로컬 시연은 샘플 환자 4번을 사용한다. |
 | GET | `/api/patients` | 환자 목록 조회 (`name` 검색) |
 | GET | `/api/patients/:id` | 환자 상세 조회 |
 | POST | `/api/patients` | 환자 등록 |
@@ -130,6 +135,8 @@ curl -i http://localhost:3000/api/appointments/1
 | `patientId` | 양의 정수 또는 숫자 문자열 | 기존 환자의 ID |
 | `scheduledAt` | ISO 8601 문자열 | 예약 일시 |
 
+환자 세션의 예약은 기관이 개방한 미래 시각으로 등록·변경하며, `patientId`를 생략하면 세션의 환자를 사용한다. 등록 또는 변경 시 같은 의사나 같은 환자가 이미 같은 분에 활성 예약을 가지고 있으면 409를 반환한다. 취소·완료·노쇼된 예약은 시간대를 점유하지 않는다.
+
 새 예약은 `booked` 상태로 생성됩니다. `status`는 요청에서 지정하지 않습니다.
 
 ```sh
@@ -222,7 +229,7 @@ curl -i -X POST http://localhost:3000/api/appointments/1/check-in
 
 `GET /api/doctors/:doctorId/queue`
 
-특정 의사의 대기열을 조회합니다. 대기열에는 `checked_in`, `disappeared` 상태가 포함되며, 현재 `in_progress`인 환자는 대기 목록과 별도로 남은 시간 계산에 반영됩니다. 조회 전에 전체 예약의 노쇼 처리가 실행됩니다.
+특정 의사의 대기열을 조회합니다. 대기열에는 `checked_in`, `disappeared` 상태가 포함되며, 현재 `in_progress`인 환자는 대기 목록과 별도로 남은 시간 계산에 반영됩니다. 각 대기 항목의 `calledAt`은 마지막 호출 시각이며, 호출 전과 부재 처리 직후에는 `null`입니다.
 
 ```sh
 curl -i http://localhost:3000/api/doctors/1/queue
@@ -265,18 +272,16 @@ JSON 본문에서 `status`를 지정합니다.
 { "status": "in_progress" }
 ```
 
-허용 상태: `booked`, `checked_in`, `cancelled`, `disappeared`, `in_progress`, `completed`, `no_show`.
-
-이 API는 지정된 상태로 직접 변경합니다. 다만 아래 두 상태는 직전 상태를 검사하며, 조건에 맞지 않으면 `409 Conflict`입니다. 환자 호출·부재·복귀 동작에는 아래 전용 API를 사용하는 것을 권장합니다.
+이 API는 진료 시작·완료에 사용한다. 직원의 접수 취소는 `POST /api/queue-entries/:id/cancel`을 사용한다. 체크인 전 예약 취소, 체크인, 부재, 복귀에는 각 전용 API를 사용한다. 전용 절차를 건너뛰는 상태 변경은 409를 반환한다.
 
 | 바꿀 상태 | 허용되는 현재 상태 | 추가 조건 |
 |---|---|---|
-| `in_progress` | `checked_in`, `disappeared` | 같은 의사에게 이미 `in_progress`인 환자가 없어야 함 |
+| `in_progress` | `checked_in`, `disappeared` | 같은 의사에게 진료 중인 환자가 없어야 함. 부재 환자는 복귀 또는 재호출 후 시작 가능 |
 | `completed` | `in_progress` | 같은 항목을 두 번 완료할 수 없음 (EWMA 중복 반영 방지) |
 
 - `in_progress`: 현재 시각을 `startedAt`으로 기록합니다.
 - `completed`: 현재 시각을 `completedAt`에 기록하고, 실제 진료 시간을 이용해 EWMA를 갱신합니다. 갱신 비율은 의사별 설정의 `alpha`(없으면 0.3)이고, 아직 통계가 없으면 설정의 `firstVisitTime`·`reVisitTime`에서 시작합니다. 완료 이전에 같은 의사에게 완료된 진료 기록이 있으면 `재진`, 없으면 `초진` 통계를 갱신합니다. 이후 남은 대기자의 예상 시작·대기·지연 시간을 재계산합니다.
-- 다른 허용 상태: 전달한 상태만 기록합니다. 별도의 시각이나 EWMA 변경은 없습니다.
+- 이미 반영된 변경 이후 예상 시간 계산이 실패하면 `recalculatedQueue`는 `null`이다. 클라이언트는 대기열을 다시 조회할 수 있다.
 
 ```sh
 curl -i -X PATCH http://localhost:3000/api/queue-entries/1/status \
@@ -290,11 +295,13 @@ curl -i -X PATCH http://localhost:3000/api/queue-entries/1/status \
 
 성공 응답의 `data`는 `updatedEntry`, `updatedEWMA`, `recalculatedQueue`를 포함합니다. 상태를 바꿀 때마다 남은 활성 대기자의 예상 시간을 재계산하여 `recalculatedQueue`에 담아 반환하고, 해당 의사의 SSE 구독자에게 `QUEUE_UPDATED` 이벤트를 보냅니다(3.13). `updatedEWMA`는 `completed`로 변경되면서 실제 진료시간이 반영된 경우에만 갱신된 수치를 반환하며, 그 외 상태 변경에서는 `null`입니다. 알 수 없는 대기 항목은 `404`, 상태 값 형식이 잘못되면 `400`, 허용되지 않은 상태 전환이면 `409`입니다.
 
+`POST /api/queue-entries/:id/cancel`은 `checked_in` 또는 `disappeared` 상태의 접수와 해당 예약을 함께 취소합니다. 지난 날짜에 남은 접수도 정리할 수 있습니다. 응답 형식은 대기열 상태 변경 API와 같습니다.
+
 ### 3.10 환자 호출
 
 `POST /api/queue-entries/:id/call`
 
-`checked_in` 또는 `disappeared` 상태의 대기 항목을 호출합니다. 호출 시 현재 시각을 `called_at`에 기록하지만 대기열 상태는 변경하지 않습니다.
+오늘(KST) 접수한 `checked_in` 또는 `disappeared` 상태의 대기 항목을 호출합니다. 이미 호출한 항목은 409를 반환합니다. 호출 시 현재 시각을 `called_at`에 기록하지만 대기열 상태는 변경하지 않습니다.
 
 ```sh
 curl -i -X POST http://localhost:3000/api/queue-entries/1/call
@@ -328,6 +335,8 @@ curl -i -X POST http://localhost:3000/api/queue-entries/1/call
 ```
 
 `delayPositions`의 기본값은 2이며 1~10 사이의 정수여야 합니다(그 외 값은 `400 Bad Request`). 대상 항목은 `disappeared`가 되고, 바로 뒤의 대기 환자 `delayPositions`명이 각각 앞사람의 순번을 받아 한 칸씩 앞으로 이동하며, 대상 환자는 마지막으로 앞지른 환자의 순번을 받습니다. 뒤 환자가 `delayPositions`명보다 적으면 있는 만큼만 미룹니다. 뒤에 대기 환자가 없으면 현재 순번을 유지합니다. 응답에는 처리 결과와 남은 대기열의 예상시간 재계산 결과가 포함됩니다.
+
+부재 처리에 성공하면 해당 호출의 `calledAt`을 비운다. 한 번 더 부재 처리하려면 다시 호출해야 한다.
 
 **부재 횟수 제한**: `queue_entries.disappear_count` 컬럼에 누적 횟수를 저장합니다. 부재를 2회까지는 `disappeared`로 처리하여 순번을 뒤로 미룹니다. 3회째 부재 처리 시 순번 조정 없이 즉시 `no_show`로 전환됩니다. 응답 `updatedEntry`에 `disappearCount`가 포함됩니다.
 
@@ -382,7 +391,7 @@ data: {"type":"PATIENT_CALLED","queueEntry":{"id":"2","appointmentId":"2","queue
   - `alertTargets`: `recalculatedQueue` 중 지연 시간이 의사별 알고리즘 설정(3.14)의 `delayThreshold`(설정이 없으면 10분) 이상(`isAlertTriggered: true`)인 항목만 추린 배열입니다.
 - `PATIENT_CALLED`: 환자 호출 시 대기열 재계산 없이 호출된 대기 항목 요약(`queueEntry`: `id`, `appointmentId`, `queuePosition`, `status`)과 안내 메시지(`callMessage`)만 전송합니다.
 
-브라우저에서는 `new EventSource("http://localhost:3000/api/doctors/1/stream")`로 구독하며, 페이지를 벗어나거나 진료실을 바꿀 때는 `close()`로 기존 연결을 종료합니다. 잘못된 `doctorId` 형식은 `400 Bad Request`입니다.
+브라우저에서는 `new EventSource("/api/doctors/1/stream")`로 구독하며, 페이지를 벗어나거나 진료실을 바꿀 때는 `close()`로 기존 연결을 종료합니다. 잘못된 `doctorId` 형식은 `400 Bad Request`입니다.
 
 ### 3.14 의사별 알고리즘 설정 조회
 
@@ -579,7 +588,7 @@ curl -i http://localhost:3000/api/doctors/1/service-time-stats
 
 ## 4. 자동 예약 노쇼 처리
 
-서버 시작 시 한 번 실행하고, 이후 30초 간격으로 실행합니다. 또한 예약 목록·상세 조회, 환자용 대기 정보 조회, 의사별 대기열 조회, 체크인 요청 시에도 실행합니다.
+서버 시작 시 한 번 실행하고, 이후 30초 간격으로 실행합니다. 또한 예약 목록·상세 조회, 환자용 대기 정보 조회, 체크인 요청 시에는 해당 조회 범위에 대해 실행합니다.
 
 예약 상태가 `booked`이고 예약 시각으로부터 5분 이상 경과했으며 체크인하지 않았다면 해당 예약의 대기 항목을 `no_show`로 처리합니다. 대기 항목이 없는 예약에는 `queue_position = 0`인 `no_show` 항목을 생성하며, 예약 상태 자체는 `booked`로 유지됩니다. 이미 체크인한 환자의 대기 상태는 자동 노쇼 처리 대상이 아닙니다.
 
@@ -590,6 +599,8 @@ curl -i http://localhost:3000/api/doctors/1/service-time-stats
 | `200 OK` | 조회 또는 변경 성공 |
 | `201 Created` | 예약·의사·환자 생성 성공 |
 | `400 Bad Request` | 잘못된 ID·날짜·상태·본문(JSON 형식 오류 포함) 또는 존재하지 않는 의사/환자 참조 |
+| `401 Unauthorized` | 인증 프록시 자격 증명 확인 실패 |
+| `403 Forbidden` | 역할·소유자 범위 위반 또는 쓰기 요청 헤더 누락 |
 | `404 Not Found` | 예약, 의사, 환자 또는 대기 항목을 찾을 수 없음 |
 | `409 Conflict` | 현재 상태에서 허용되지 않는 체크인·취소·호출 등의 요청, 예약이 있는 의사·환자 삭제 |
 | `500 Internal Server Error` | 처리되지 않은 서버 오류 |

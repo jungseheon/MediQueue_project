@@ -118,3 +118,9 @@ test('입력 검증: 과거 날짜, 잘못된 담당의, 미선택 시간, 내 �
   assert.match(validate(draft(), { mine, hospitals }), /다른 예약/); // 다른 병원이라도 같은 시간 중복 금지
   assert.equal(validate(draft(), { mine, hospitals }, '7'), '');
 });
+
+test('다른 환자의 예약 번호가 비공개여도 해당 시간은 마감으로 표시한다', () => {
+  const draft = { date: '2099-01-02', doctorId: '13' };
+  const booked = [{ ...draft, id: null, status: 'active', time: '14:00' }];
+  assert.ok(!available(draft, booked).includes('14:00'));
+});

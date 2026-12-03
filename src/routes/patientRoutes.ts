@@ -1,3 +1,5 @@
+import { bookingTimes } from "../services/booking";
+import { patientScope, protectedMode, staffOnly } from "../middleware/access";
 import { Router } from "express";
 import type { Patient, Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
@@ -9,6 +11,17 @@ const router = Router();
 function serializePatient(patient: Patient) {
   return { id: patient.id.toString(), displayName: patient.displayName };
 }
+
+router.get("/me", async (_req, res) => {
+  const id = patientScope(res) ?? (protectedMode ? undefined : 4n);
+  if (id === undefined) throw new ApiError(403, "Patient access required");
+  const patient = await prisma.patient.findUnique({ where: { id } });
+  if (!patient) throw new ApiError(404, "Patient not found");
+  const clinic = protectedMode ? { name: process.env.CLINIC_NAME || "진료 예약", area: process.env.CLINIC_AREA || "" } : null;
+  res.json({ data: { ...serializePatient(patient), clinic, bookingTimes } });
+});
+
+router.use(staffOnly);
 
 // GET /api/patients (name이 이름에 포함된 환자만)
 router.get("/", async (req, res) => {
@@ -57,8 +70,8 @@ router.delete("/:id", async (req, res) => {
   const id = parseId(req.params.id, "id");
 
   const patient = await prisma.$transaction(async (tx) => {
-    const found = await tx.patient.findUnique({ where: { id } });
-    if (!found) throw new ApiError(404, "Patient not found");
+    const found = await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM patients WHERE id = ${id} FOR UPDATE`;
+    if (!found.length) throw new ApiError(404, "Patient not found");
 
     if ((await tx.appointment.count({ where: { patientId: id } })) > 0) {
       throw new ApiError(409, "Cannot delete a patient who has appointments");

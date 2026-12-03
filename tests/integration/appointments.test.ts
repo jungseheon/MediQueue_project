@@ -217,6 +217,32 @@ describe("POST /api/appointments/:id/check-in", () => {
   });
 });
 
+describe("예약 충돌 처리", () => {
+  it.each(["doctor", "patient"])("동일 %s의 같은 분에는 한 건만 확정하고 취소 후 재예약할 수 있다", async key => {
+    const { doctor, patient } = await setup();
+    const otherDoctor = await createDoctor();
+    const otherPatient = await createPatient("환자2");
+    const start = new Date(Date.now() + HOUR);
+    start.setUTCSeconds(0, 0);
+    const first = { doctorId: String(doctor.id), patientId: String(patient.id), scheduledAt: start.toISOString() };
+    const second = {
+      doctorId: String(key === "doctor" ? doctor.id : otherDoctor.id),
+      patientId: String(key === "patient" ? patient.id : otherPatient.id),
+      scheduledAt: new Date(start.getTime() + 1000).toISOString(),
+    };
+    const results = await Promise.all([first, second].map(body => request(app).post("/api/appointments").send(body)));
+    expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+
+    const id = results.find(r => r.status === 201)!.body.data.id;
+    const next = await request(app).post("/api/appointments").send({ ...first, scheduledAt: new Date(start.getTime() + HOUR).toISOString() });
+    expect(next.status).toBe(201);
+    const move = () => request(app).patch("/api/appointments/" + next.body.data.id).send({ scheduledAt: start.toISOString() });
+    expect((await move()).status).toBe(409);
+    expect((await request(app).delete("/api/appointments/" + id)).status).toBe(200);
+    expect((await move()).status).toBe(200);
+  });
+});
+
 describe("동시성 경합 제어 (체크인 vs 예약 수정·취소 · 노쇼 처리)", () => {
   it("예약 수정과 체크인이 동시에 요청되면 한쪽만 성공하고 상태 불일치가 발생하지 않음", async () => {
     const { doctor, patient } = await setup();
@@ -249,7 +275,7 @@ describe("동시성 경합 제어 (체크인 vs 예약 수정·취소 · 노쇼 
       expect(saved?.scheduledAt.toISOString()).toBe(nextScheduledAt);
     }
   });
-  
+
   it("예약 취소와 체크인이 동시에 요청되면 한쪽만 성공하고 상태 불일치가 발생하지 않음", async () => {
     const { doctor, patient } = await setup();
     const appt = await createAppointment(doctor.id, patient.id, new Date());

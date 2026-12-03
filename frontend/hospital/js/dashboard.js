@@ -38,8 +38,12 @@ function currentPatient() {
 function queueRows() {
   return state.queue.map((q) => {
     const appt = apptById(q.appointmentId);
-    return { ...q, appt, calledAt: appt && appt.queueEntry ? appt.queueEntry.calledAt : null };
+    return { ...q, appt };
   });
+}
+
+function nextVisit(rows) {
+  return rows.find(row => row.calledAt) ?? rows.find(row => row.status === "checked_in");
 }
 
 let isLoading = false;
@@ -55,8 +59,17 @@ async function load() {
   isLoading = true;
   let requestedDoctorId = state.doctorId;
   try {
-    state.appointments = await Api.getAppointments();
-    fillDoctorSelect();
+    const [appointments, doctors] = await Promise.all([Api.getAppointments(), Api.getDoctors()]);
+    const selected = fillDoctorSelect($("doctorSelect"), doctors, state.doctorId);
+    if (selected !== state.doctorId) {
+      state.doctorId = selected;
+      state.lastEwma = null;
+      state.queue = [];
+      state.appointments = [];
+      state.generatedAt = null;
+      render();
+      subscribe();
+    }
     if (state.doctorId) {
       requestedDoctorId = state.doctorId;
       const [data, config] = await Promise.all([
@@ -73,7 +86,11 @@ async function load() {
       state.queue = data.queue;
       state.generatedAt = data.generatedAt;
       state.config = { ...DEFAULT_ALGORITHM_CONFIG, ...config };
+    } else {
+      state.queue = [];
+      state.generatedAt = null;
     }
+    state.appointments = appointments;
     render();
   } catch (e) {
     if (requestedDoctorId === state.doctorId) {
@@ -114,23 +131,6 @@ function subscribe() {
   };
 }
 
-// 의사 목록 API가 없어 예약 목록에 있는 의사들로 진료실 선택지를 만든다
-function fillDoctorSelect() {
-  const doctors = new Map();
-  state.appointments.forEach((a) => doctors.set(a.doctor.id, a.doctor));
-  const list = [...doctors.values()].sort((a, b) => Number(a.id) - Number(b.id));
-
-  if (!state.doctorId) {
-    const saved = localStorage.getItem("mq.doctorId");
-    state.doctorId = doctors.has(saved) ? saved : list[0] ? list[0].id : null;
-  }
-
-  $("doctorSelect").innerHTML = list
-    .map((d) => `<option value="${d.id}">${escapeHtml(d.department)} · ${escapeHtml(d.displayName)}</option>`)
-    .join("");
-  $("doctorSelect").value = state.doctorId;
-}
-
 // ---------- 화면 그리기 ----------
 function render() {
   const now = state.generatedAt ? new Date(state.generatedAt) : new Date();
@@ -159,7 +159,7 @@ function renderCurrent() {
   updateElapsed();
 
   // 버튼 활성화 조건
-  $("btnStart").disabled = !!cur || rows.length === 0;
+  $("btnStart").disabled = !!cur || !nextVisit(rows);
   $("btnComplete").disabled = !cur;
   $("btnCall").disabled = rows.length === 0;
   $("btnDisappear").disabled = !rows.some((r) => r.calledAt);
@@ -205,7 +205,7 @@ function renderStats() {
 
 function delayCell(minutes) {
   if (minutes == null) return "—";
-  if (minutes >= alertThreshold()) return `<span class="bold">${delayText(minutes)} · 알림 발송</span>`;
+  if (minutes >= alertThreshold()) return `<span class="bold">${delayText(minutes)} · 지연</span>`;
   return delayText(minutes);
 }
 
@@ -309,11 +309,11 @@ async function run(action) {
   await load();
 }
 
-// 진료 시작: 호출된 환자가 있으면 그 환자, 없으면 대기 1번
+// 호출된 환자가 우선이며, 호출 전에는 현장에 있는 첫 대기자를 선택한다.
 $("btnStart").onclick = () =>
   run(async () => {
-    const rows = queueRows();
-    const target = rows.find((r) => r.calledAt) || rows[0];
+    const target = nextVisit(queueRows());
+    if (!target) return;
     await Api.setQueueStatus(target.id, "in_progress");
   });
 
@@ -322,7 +322,7 @@ $("btnComplete").onclick = () =>
   run(async () => {
     const cur = currentPatient();
     const result = await Api.setQueueStatus(cur.queueEntry.id, "completed");
-    if (result.updatedEWMA != null) state.lastEwma = result.updatedEWMA;
+    if (cur.doctorId === state.doctorId && result.updatedEWMA != null) state.lastEwma = result.updatedEWMA;
   });
 
 // 다음 환자 호출: 아직 호출하지 않은 첫 대기 환자
@@ -369,9 +369,12 @@ document.querySelectorAll("[data-tab]").forEach((btn) => {
 // 진료실 변경
 $("doctorSelect").onchange = (e) => {
   state.doctorId = e.target.value;
+  state.queue = [];
+  state.generatedAt = null;
   state.lastEwma = null;
   state.showAll = false;
   localStorage.setItem("mq.doctorId", state.doctorId);
+  render();
   subscribe();
   load();
 };
@@ -380,7 +383,7 @@ window.addEventListener("resize", renderList);
 setInterval(updateElapsed, 1000);
 //SSE 연결 끊김이나 이벤트 누락에 대비해 주기적으로 동기화
 setInterval(load, 30000);
-load().then(subscribe);
+load();
 
 // SSE 연결이 일시적으로 끊겼을 때를 대비한 백업 동기화
 window.addEventListener("beforeunload", () => {

@@ -30,6 +30,14 @@ class SSEService {
     }
   }
 
+  public closeAll(): void {
+    for (const clients of this.clients.values()) {
+      for (const client of clients) client.end();
+    }
+    this.clients.clear();
+    this.stopHeartbeat();
+  }
+
   // 특정 진료실(doctorId)의 모든 구독자에게 최신 대기열 데이터 전송
   public broadcastQueueUpdate(doctorId: string, payload: unknown): void {
     const targetClients = this.clients.get(doctorId) ?? [];
@@ -53,6 +61,12 @@ class SSEService {
   private safeWrite(doctorId: string, client: Response, chunk: string): void {
     if (client.writableEnded || client.destroyed) {
       this.removeClient(doctorId, client);
+      return;
+    }
+
+    if (client.writableNeedDrain) {
+      this.removeClient(doctorId, client);
+      client.destroy();
       return;
     }
 

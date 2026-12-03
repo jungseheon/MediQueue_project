@@ -276,6 +276,19 @@ describe("GET /api/doctors/:id/service-time-stats", () => {
   });
 });
 
+it("지난날의 미처리 대기표는 오늘 대기열과 호출에서 제외한다", async () => {
+  const { doctor, entries } = await checkedInQueue(2);
+  await prisma.queueEntry.update({ where: { id: entries[0].id }, data: { checkedInAt: new Date(Date.now() - 86400000) } });
+  const queue = await request(app).get("/api/doctors/" + doctor.id + "/queue");
+  expect(queue.body.data.queue).toHaveLength(1);
+  expect(queue.body.data.queue[0].id).toBe(String(entries[1].id));
+  expect((await request(app).post("/api/queue-entries/" + entries[0].id + "/call")).status).toBe(409);
+  const cancelled = await request(app).post(`/api/queue-entries/${entries[0].id}/cancel`);
+  expect(cancelled.status).toBe(200);
+  const appt = await prisma.appointment.findUniqueOrThrow({ where: { id: entries[0].appointmentId } });
+  expect(appt.status).toBe("CANCELLED");
+});
+
 describe("SSEService 연결 안정성 및 Heartbeat", () => {
   it("전송 중 예외가 발생한 클라이언트는 목록에서 제거하고 정상 클라이언트에는 계속 전송", async () => {
     const { sseService } = await import("../../src/services/sseService");

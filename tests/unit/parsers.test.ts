@@ -68,6 +68,10 @@ describe("parseDate", () => {
     expect(() => parseDate("not-a-date", "scheduledAt")).toThrow(ApiError);
   });
 
+  it.each(["2026-02-30T14:00:00+09:00", "2026-12-02T10:00", "12/2/2026"])("달력 또는 시간대가 모호한 %s 입력 거부", input => {
+    expect(() => parseDate(input, "scheduledAt")).toThrow(ApiError);
+  });
+
   it("숫자 타입 → 400 ApiError", () => {
     expect(() => parseDate(12345, "scheduledAt")).toThrow(ApiError);
   });
@@ -86,7 +90,7 @@ describe("parseDate", () => {
     expect(() => parseDate("2026-02-30T09:30:00+09:00", "scheduledAt")).toThrow(ApiError);
     expect(() => parseDate("2026-04-31T09:30:00Z", "scheduledAt")).toThrow(ApiError);
   });
-  
+
 });
 
 // ─── parseStatus (AppointmentStatus) ─────────────────────────────────────────

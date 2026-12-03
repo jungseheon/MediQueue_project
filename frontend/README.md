@@ -1,31 +1,29 @@
 # 환자용 프론트엔드
 
-흑백 카드, PC 사이드바, 모바일 하단 메뉴로 구성한 환자용 화면입니다. 빌드 없이 실행하며, 의사 목록·환자 정보·예약·대기 정보는 모두 백엔드 API(`http://<접속 호스트>:3000`)에서 읽고 씁니다. Node.js 20 이상을 사용하세요. 병원용 화면은 `hospital/` 폴더에 있습니다([hospital/README.md](hospital/README.md)).
+흑백 카드, PC 사이드바, 모바일 하단 메뉴로 구성한 환자용 화면입니다. 빌드 없이 실행하며, 의사 목록·환자 정보·예약·대기 정보는 모두 같은 호스트의 백엔드 API에서 읽고 씁니다. 개발·테스트 환경은 Node.js 24 기준입니다. 병원용 화면은 `hospital/` 폴더에 있습니다([hospital/README.md](hospital/README.md)).
 
 ## 실행
 
 1. 저장소 최상위 README의 실행 방법대로 DB와 백엔드(`npm run dev`, 포트 3000)를 실행합니다. 시연에는 `dump.sql` 샘플 데이터가 필요합니다.
-2. 다른 터미널에서 `npm run dev:patient`를 실행한 뒤 http://localhost:5173 에 접속합니다. npm이 없는 환경에서는 `node frontend/server.mjs`로 실행할 수 있습니다. 종료는 Ctrl+C입니다. 포트 변경은 PowerShell에서 `$env:PATIENT_PORT=5174` 설정 후 실행합니다.
-
-백엔드가 꺼져 있으면 화면에 연결 오류와 "다시 시도" 버튼이 표시됩니다.
+2. http://localhost:3000/ 에 접속합니다. 기존 `npm run dev:patient` 명령으로 접속하는 5173번 포트도 같은 화면으로 연결됩니다.
 
 ## 사용하는 API
 
 | 화면 동작 | API |
 | --- | --- |
 | 병원·담당의 목록 | `GET /api/doctors` |
-| 환자 이름 표시 | `GET /api/patients/:id` |
+| 환자 이름 표시 | `GET /api/patients/me` |
 | 내 예약 목록 | `GET /api/appointments?patientId=` |
-| 예약 가능 시간(다른 환자 예약 확인) | `GET /api/appointments?doctorId=&status=booked` |
+| 예약 가능 시간(선택 날짜의 점유 시간 확인) | `GET /api/doctors/:id/booked-slots?date=YYYY-MM-DD` |
 | 예약·변경·취소 | `POST /api/appointments`, `PATCH /api/appointments/:id`, `DELETE /api/appointments/:id` |
 | 대기 순번·앞 인원·예상 진료 시각·호출 여부 | `GET /api/appointments/:id/wait` (내 예약 정보만 받음) |
 
 ## 시연용 고정값 (백엔드 기능이 생기면 교체)
 
-- 환자: 로그인 기능이 없어 `api.mjs`의 `PATIENT_ID = '4'`(dump.sql의 양윤서)로 고정합니다. 이름은 환자 API에서 받아 홈에 표시하며, 이 환자가 DB에 없으면 오류 안내가 나옵니다.
-- 병원: 백엔드에 병원 테이블이 없어 `model.mjs`의 `clinics`에 병원 이름·지역과 의사 ID만 적어 둡니다(온유·마음봄 정신건강의학과 = 13, 23번). 의사 이름과 진료과는 의사 목록 API에서 받습니다. `clinics`에 연결되지 않은 의사는 진료과별 "○○ 협력 병원"으로 묶어 보여 주므로, DB의 모든 의사에게 예약·변경할 수 있습니다. `clinics`의 의사가 DB에 없으면 그 병원은 목록에서 숨깁니다.
+- 운영 시 인증 프록시의 환자 세션과 기관 설정(`CLINIC_NAME`, `CLINIC_AREA`)을 사용합니다. 단일 기관의 의사 목록에서 담당의를 선택합니다.
+- 로컬 시연은 샘플 환자 4번과 `model.mjs`의 샘플 병원 목록을 사용합니다. 의사 이름과 진료과는 API에서 가져옵니다.
 - 진료 유형(초진/재진): 예약 API에 해당 필드가 없어 선택 항목을 뺐습니다. 서버가 진료 기록으로 판단합니다.
-- 예약 시간대: 13:30~15:30, 30분 간격입니다.
+- 예약 시간대는 서버 설정 `CLINIC_BOOKING_TIMES`에서 가져옵니다. 기본값은 13:30~15:30, 30분 간격입니다.
 
 ## 시연 순서
 
@@ -59,7 +57,7 @@
 - `api.mjs`: 백엔드 API 호출과 오류 메시지 (요청별 안내 문구 지정 가능)
 - `model.mjs`: 의사 목록 → 병원 목록 구성, 검색, 서버 데이터·대기 정보 변환, 예약 검증, 날짜 계산
 - `style.css`: PC·태블릿·모바일 반응형
-- `server.mjs`: 로컬 정적 파일 서버
+- `server.mjs`: 기존 개발 주소에서 환자 화면으로 연결하는 서버
 
 알림 설정만 브라우저 localStorage의 `mediqueue-patient-settings`에 저장합니다(실제 알림 전송은 없음).
 

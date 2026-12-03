@@ -1,21 +1,30 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import { defineConfig } from "vitest/config";
-import dotenv from "dotenv";
-import { TEST_DATABASE, withDatabase } from "./tests/testDatabase";
+import "dotenv/config";
+import { withDatabase } from "./tests/testDatabase.mts";
 
-dotenv.config();
-
-export default defineConfig({
-  test: {
-    // frontend/tests는 node:test로 따로 실행한다 (npm run test:patient)
-    include: ["tests/**/*.test.ts"],
-    // 테스트 파일을 순서대로 실행 (통합 테스트가 같은 DB를 공유하므로 필수)
-    fileParallelism: false,
-    globalSetup: ["./tests/globalSetup.ts"],
-    // 테스트 프로세스의 DATABASE_URL을 테스트 DB로 교체
-    env: {
-      DATABASE_URL: process.env.DATABASE_URL
-        ? withDatabase(process.env.DATABASE_URL, TEST_DATABASE)
-        : "",
+function databaseProject(browser?: "chromium" | "webkit") {
+  const name = "mq_test_" + randomUUID().replaceAll("-", "");
+  return {
+    test: {
+      name: browser ?? "integration",
+      include: [browser ? "tests/browser/**/*.test.ts" : "tests/integration/**/*.test.ts"],
+      globalSetup: ["./tests/globalSetup.ts"],
+      env: {
+        DATABASE_URL: process.env.DATABASE_URL ? withDatabase(process.env.DATABASE_URL, name) : "",
+        AUTH_PROXY_SECRET: browser ? randomBytes(32).toString("hex") : "",
+        CLINIC_BOOKING_TIMES: browser ? "18:00,18:30" : "13:30,14:30",
+        ...(browser ? { MQ_TEST_BROWSER: browser } : {}),
+      },
     },
+  };
+}
+
+export default defineConfig(({ mode }) => ({
+  test: {
+    fileParallelism: false,
+    projects: mode === "browser"
+      ? [databaseProject("chromium"), databaseProject("webkit")]
+      : [{ test: { name: "unit", include: ["tests/unit/**/*.test.ts"] } }, databaseProject()],
   },
-});
+}));

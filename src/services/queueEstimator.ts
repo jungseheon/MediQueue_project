@@ -24,10 +24,10 @@ type Db = Prisma.TransactionClient | typeof prisma;
 
 /**
  * 같은 의사의 대기열을 바꾸는 요청(체크인, 상태 변경, 부재 처리 등)을 트랜잭션 안에서 직렬화한다.
- * doctors 행에 FOR UPDATE 행 잠금을 걸어 같은 doctorId를 가진 트랜잭션이 동시에 진행되지 않도록 한다.
+ * doctors 행에 FOR NO KEY UPDATE 잠금을 걸어 같은 의사의 예약·대기열 변경을 순서대로 처리한다.
  */
 export async function lockDoctorQueue(tx: Prisma.TransactionClient, doctorId: bigint) {
-  await tx.$queryRaw`SELECT id FROM doctors WHERE id = ${doctorId} FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM doctors WHERE id = ${doctorId} FOR NO KEY UPDATE`;
 }
 
 // 의사별 알고리즘 설정. 저장된 행이 없으면 기본값을 쓴다.

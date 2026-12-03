@@ -220,17 +220,29 @@ describe("POST /api/queue-entries/:id/disappear", () => {
     expect([200, 409]).toContain(disappearRes.status);
 
     const updated = await prisma.queueEntry.findUnique({ where: { id: targetId } });
-    expect(updated?.calledAt).not.toBeNull();
     if (disappearRes.status === 200) {
+      expect(updated?.calledAt).toBeNull();
       expect(updated?.status).toBe("DISAPPEARED");
       expect(updated?.queuePosition).toBe(2);
       expect(updated?.disappearCount).toBe(1);
     } else {
       expectErrorResponse(disappearRes, 409);
+      expect(updated?.calledAt).not.toBeNull();
       expect(updated?.status).toBe("CHECKED_IN");
       expect(updated?.queuePosition).toBe(1);
       expect(updated?.disappearCount).toBe(0);
     }
   });
-  
+
+});
+
+it("한 번의 호출에 동시 부재 요청이 들어와도 한 번만 처리한다", async () => {
+  const { items } = await setupQueue([{ position: 1, called: true }, { position: 2 }]);
+  const path = "/api/queue-entries/" + items[0].entry.id;
+  const replies = await Promise.all([request(app).post(path + "/disappear"), request(app).post(path + "/disappear")]);
+  expect(replies.map(r => r.status).sort()).toEqual([200, 409]);
+  const entry = await prisma.queueEntry.findUniqueOrThrow({ where: { id: items[0].entry.id } });
+  expect(entry).toMatchObject({ calledAt: null, queuePosition: 2, disappearCount: 1 });
+  expect((await request(app).post(path + "/call")).status).toBe(200);
+  expect((await request(app).post(path + "/disappear")).body.data.updatedEntry.disappearCount).toBe(2);
 });

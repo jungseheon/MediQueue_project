@@ -146,8 +146,13 @@ function canEdit(appt) {
 }
 
 function manageButtons(appt) {
+  const canCheckIn = viewStatus(appt) === "booked" && dateKey(appt.scheduledAt) === dateKey(new Date());
+  const checkIn = canCheckIn ? `<button class="btn sm" data-act="check-in" data-id="${appt.id}">도착 접수</button>` : "";
+  if (["checked_in", "disappeared"].includes(viewStatus(appt))) {
+    return `<button class="btn sm" data-act="cancel-queue" data-id="${appt.id}">접수 취소</button><button class="btn sm" data-act="detail" data-id="${appt.id}">상세</button>`;
+  }
   return canEdit(appt)
-    ? `<button class="btn sm" data-act="edit" data-id="${appt.id}">변경</button><button class="btn sm" data-act="cancel" data-id="${appt.id}">취소</button>`
+    ? `${checkIn}<button class="btn sm" data-act="edit" data-id="${appt.id}">변경</button><button class="btn sm" data-act="cancel" data-id="${appt.id}">취소</button>`
     : `<button class="btn sm" data-act="detail" data-id="${appt.id}">상세</button>`;
 }
 
@@ -215,7 +220,7 @@ function render() {
           <span class="badge ${st === "in_progress" ? "strong" : ""}">${statusText(a)}</span>
         </div>
         <div class="desc">#${a.id} · ${escapeHtml(a.doctor.department)} ${escapeHtml(a.doctor.displayName)}${est !== "—" ? ` · 예상 ${est}` : ""}</div>
-        ${canEdit(a) ? `<div class="btns">${manageButtons(a)}</div>` : ""}
+        <div class="btns">${manageButtons(a)}</div>
       </div>`;
     })
     .join("");
@@ -272,6 +277,16 @@ document.addEventListener("click", async (e) => {
   const appt = state.appointments.find((a) => a.id === el.dataset.id);
   if (el.dataset.act === "detail") return onDetail(appt);
   try {
+    if (el.dataset.act === "cancel-queue") {
+      if (!confirm(`${appt.patient.displayName} 환자의 접수와 예약을 취소할까요?`)) return;
+      el.disabled = true;
+      await Api.cancelQueueEntry(appt.queueEntry.id);
+    }
+    if (el.dataset.act === "check-in") {
+      if (!confirm(`${appt.patient.displayName} 환자의 도착을 접수할까요?`)) return;
+      el.disabled = true;
+      await Api.checkIn(appt.id);
+    }
     if (el.dataset.act === "edit") await onEdit(appt);
     if (el.dataset.act === "cancel") await onCancel(appt);
   } catch (err) {

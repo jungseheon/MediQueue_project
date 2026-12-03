@@ -40,8 +40,8 @@ export function searchHospitals(hospitals, query) {
 
 export const times = ['13:30', '14:00', '14:30', '15:00', '15:30'];
 
-export function today() {
-  return new Date().toLocaleDateString('sv-SE', { timeZone: TZ });
+export function today(now = new Date()) {
+  return now.toLocaleDateString('sv-SE', { timeZone: TZ });
 }
 
 // 서울 기준 현재 시각 "HH:MM"
@@ -132,18 +132,18 @@ export function applyWait(item, wait) {
 
 // 선택한 의사·날짜에서 예약 가능한 시간
 // doctorBooked: 그 의사의 예약(fromApi 결과), editingId: 변경 중인 내 예약은 제외
-export function available(draft, doctorBooked, editingId = null, now = new Date()) {
-  const current = draft.date === today() ? nowTime(now) : null;
-  return times.filter(time =>
+export function available(draft, doctorBooked, editingId = null, now = new Date(), bookingTimes = times) {
+  const current = draft.date === today(now) ? nowTime(now) : null;
+  return bookingTimes.filter(time =>
     !(current && time <= current) &&
-    !doctorBooked.some(item => item.id !== editingId && item.status === 'active' && item.doctorId === draft.doctorId && item.date === draft.date && item.time === time));
+    !doctorBooked.some(item => (!editingId || item.id !== editingId) && item.status === 'active' && item.doctorId === draft.doctorId && item.date === draft.date && item.time === time));
 }
 
-export function validate(draft, { doctorBooked = [], mine = [], hospitals = [] }, editingId = null, now = new Date()) {
+export function validate(draft, { doctorBooked = [], mine = [], hospitals = [], bookingTimes = times }, editingId = null, now = new Date()) {
   const hospital = hospitals.find(item => item.id === draft.hospitalId);
   if (!hospital || !hospital.doctors.some(doctor => doctor.id === draft.doctorId)) return '병원과 담당의를 확인해 주세요.';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.date) || draft.date < today()) return '오늘 이후 날짜를 선택해 주세요.';
-  if (!available(draft, doctorBooked, editingId, now).includes(draft.time)) return '예약 가능한 시간을 선택해 주세요.';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.date) || draft.date < today(now)) return '오늘 이후 날짜를 선택해 주세요.';
+  if (!available(draft, doctorBooked, editingId, now, bookingTimes).includes(draft.time)) return '예약 가능한 시간을 선택해 주세요.';
   if (mine.some(item => item.id !== editingId && item.status === 'active' && item.date === draft.date && item.time === draft.time)) return '같은 시간에 다른 예약이 있습니다.';
   return '';
 }

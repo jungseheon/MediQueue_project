@@ -8,10 +8,15 @@ export async function broadcastDoctorQueue(
     now?: Date;
   } = {},
 ) {
-  const recalculatedQueue = (await estimateDoctorQueue(doctorId, options.now ?? new Date())).map(
-    ({ estimate }) => estimate,
-  );
-  const alertTargets = recalculatedQueue.filter((estimate) => estimate.isAlertTriggered);
+  // 예약·진료 변경은 이미 커밋됐다. 예상 시간 계산 장애 때도 변경 사실을 알린다.
+  let recalculatedQueue;
+  try {
+    recalculatedQueue = (await estimateDoctorQueue(doctorId, options.now ?? new Date())).map(({ estimate }) => estimate);
+  } catch (error) {
+    console.error("Queue estimate unavailable after update", error);
+    recalculatedQueue = null;
+  }
+  const alertTargets = recalculatedQueue?.filter(estimate => estimate.isAlertTriggered) ?? [];
 
   sseService.broadcastQueueUpdate(doctorId.toString(), {
     type: "QUEUE_UPDATED",
