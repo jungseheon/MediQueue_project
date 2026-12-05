@@ -138,7 +138,8 @@ export async function estimateDoctorQueue(doctorId: bigint, now = new Date()) {
       ? firstVisitTime
       : revisitTime;
     previousFinish = new Date(
-      Math.max(now.getTime(), inProgress.startedAt.getTime() + expectedMinutes * 60_000),
+      // 대기 환자와 같이 진료 후 환자 교체 준비시간까지 더한다
+      Math.max(now.getTime(), inProgress.startedAt.getTime() + (expectedMinutes + settings.prepTime) * 60_000),
     );
   }
 

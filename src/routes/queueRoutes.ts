@@ -139,8 +139,15 @@ async function updateQueueStatus(queueEntryId: bigint, status: keyof typeof ALLO
       if (!targetEntry.checkedInAt || !isSameKstDay(targetEntry.checkedInAt, now)) {
         throw new ApiError(409, "Only today's waiting entries can start a visit");
       }
+      // 전날 완료 처리하지 못한 진료 중 환자가 오늘 진료를 막지 않도록 당일(KST) 시작분만 본다
+      const { start, end } = getKstDayRange(now);
       const otherInProgress = await tx.queueEntry.findFirst({
-        where: { status: "IN_PROGRESS", appointment: { doctorId }, id: { not: queueEntryId } },
+        where: {
+          status: "IN_PROGRESS",
+          startedAt: { gte: start, lt: end },
+          appointment: { doctorId },
+          id: { not: queueEntryId },
+        },
       });
       if (otherInProgress) {
         throw new ApiError(409, "Another patient is already in progress for this doctor");
@@ -164,7 +171,8 @@ async function updateQueueStatus(queueEntryId: bigint, status: keyof typeof ALLO
 
     // 진료 완료 시 실제 진료시간(진료 시작 ~ 완료)으로 초진/재진 EWMA 갱신
     let ewma: number | null = null;
-    if (status === "COMPLETED" && targetEntry.startedAt) {
+    // 다른 날 시작한 진료는 실제 진료시간이 아니므로(완료를 늦게 누른 경우) EWMA에 반영하지 않는다
+    if (status === "COMPLETED" && targetEntry.startedAt && isSameKstDay(targetEntry.startedAt, now)) {
       const patientId = targetEntry.appointment.patientId;
       const isFirstVisit =
         (await getFirstVisitMap([patientId], doctorId, targetEntry.appointmentId, tx)).get(
