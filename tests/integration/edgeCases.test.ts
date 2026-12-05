@@ -1,0 +1,84 @@
+import { describe, it, expect, beforeEach, afterAll } from "vitest";
+import request from "supertest";
+import app from "../../src/app";
+import { prisma } from "../../src/prisma";
+import { truncateAll, createDoctor, createPatient, createAppointment, createQueueEntry } from "../helpers";
+
+beforeEach(async () => {
+  await truncateAll();
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+const MIN = 60_000;
+
+describe("엣지 케이스", () => {
+  it("없는 의사로 예약 생성/변경은 400", async () => {
+    const doctor = await createDoctor();
+    const patient = await createPatient("A");
+    const at = new Date(Date.now() + 48 * 60 * MIN).toISOString();
+    const r1 = await request(app).post("/api/appointments").send({ doctorId: "999999", patientId: String(patient.id), scheduledAt: at });
+    expect(r1.status).toBe(400);
+    const appt = await createAppointment(doctor.id, patient.id, new Date(Date.now() + 48 * 60 * MIN));
+    const r2 = await request(app).patch(`/api/appointments/${appt.id}`).send({ doctorId: "999999" });
+    expect(r2.status).toBe(400);
+  });
+
+  it("동시 체크인 5건은 순번 1~5가 겹치지 않음", async () => {
+    const doctor = await createDoctor();
+    const appts = [];
+    for (let i = 0; i < 5; i++) appts.push(await createAppointment(doctor.id, (await createPatient("P" + i)).id, new Date(Date.now() - MIN)));
+    const rs = await Promise.all(appts.map(a => request(app).post(`/api/appointments/${a.id}/check-in`)));
+    expect(rs.map(r => r.status)).toEqual([200, 200, 200, 200, 200]);
+    const pos = rs.map(r => r.body.data.queueEntry.queuePosition).sort();
+    expect(pos).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("진료 중 환자 접수 취소는 409", async () => {
+    const doctor = await createDoctor();
+    const appt = await createAppointment(doctor.id, (await createPatient("A")).id);
+    const e = await createQueueEntry(appt.id, 1, "IN_PROGRESS");
+    expect((await request(app).post(`/api/queue-entries/${e.id}/cancel`)).status).toBe(409);
+  });
+
+  it("노쇼된 예약을 오늘 뒤 시간으로 바꾸면 다시 체크인 가능", async () => {
+    const doctor = await createDoctor();
+    const appt = await createAppointment(doctor.id, (await createPatient("A")).id, new Date(Date.now() - 10 * MIN));
+    await request(app).get(`/api/appointments/${appt.id}`); // 노쇼 처리
+    const p = await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: new Date(Date.now() + 2 * MIN).toISOString() });
+    expect(p.status).toBe(200);
+    const c = await request(app).post(`/api/appointments/${appt.id}/check-in`);
+    expect(c.status).toBe(200);
+  });
+
+  it("delayPositions가 소수면 400", async () => {
+    const doctor = await createDoctor();
+    const appt = await createAppointment(doctor.id, (await createPatient("A")).id);
+    const e = await createQueueEntry(appt.id, 1, "CHECKED_IN", { calledAt: new Date() });
+    const r = await request(app).post(`/api/queue-entries/${e.id}/disappear`).send({ delayPositions: 1.5 });
+    expect(r.status).toBe(400);
+  });
+
+  it("완료 직후 같은 환자 재진 판정: 오늘 첫 진료 완료 후 두 번째 예약은 재진", async () => {
+    const doctor = await createDoctor();
+    const patient = await createPatient("A");
+    const a1 = await createAppointment(doctor.id, patient.id);
+    const e1 = await createQueueEntry(a1.id, 1, "CHECKED_IN");
+    await request(app).patch(`/api/queue-entries/${e1.id}/status`).send({ status: "in_progress" });
+    await request(app).patch(`/api/queue-entries/${e1.id}/status`).send({ status: "completed" });
+    const a2 = await createAppointment(doctor.id, patient.id, new Date(Date.now() - 30_000));
+    await createQueueEntry(a2.id, 2, "CHECKED_IN");
+    const q = (await request(app).get(`/api/doctors/${doctor.id}/queue`)).body.data.queue;
+    expect(q[0].isFirstVisit).toBe(false);
+  });
+
+  it("배열·깨진 JSON 본문은 400", async () => {
+    const r = await request(app).post("/api/appointments").send([1, 2]);
+    expect(r.status).toBe(400);
+    const r2 = await request(app).post("/api/appointments").set("Content-Type", "application/json").send("{bad");
+    expect(r2.status).toBe(400);
+  });
+
+});
