@@ -117,6 +117,15 @@ npx playwright install --only-shell chromium webkit
 npm run test:browser
 ~~~
 
+### 5. 예측 정확도 시뮬레이션
+
+DB 없이 실제 예측 모듈(`src/services/calculator.ts`)로 가상의 진료일을 돌려, 단순 평균(앞 사람 수 × 10분)·고정 진료시간·EWMA 방식의 예상 시작 시각 오차를 비교한다. 데이터 모델과 가정은 `scripts/simulateAccuracy.ts` 상단 주석에 있다.
+
+~~~sh
+npm run sim:accuracy                          # 기본: 시드 7, 의사 3명 × 60일, α=0.3
+npm run sim:accuracy -- --seed 1 --days 30    # 시드·기간 변경
+~~~
+
 ## 스키마 변경
 
 스키마는 `prisma/migrations`의 migration으로만 만든다(`prisma db push`는 사용하지 않는다).
