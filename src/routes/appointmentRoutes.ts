@@ -1,5 +1,5 @@
 import { patientScope, staffOnly } from "../middleware/access";
-import { assertSlotAvailable, lockAppointment, validatePatientBookingTime } from "../services/booking";
+import { assertSlotAvailable, CHECK_IN_OPENS_BEFORE_MS, lockAppointment, validatePatientBookingTime } from "../services/booking";
 import { Router } from "express";
 import { Prisma, QueueStatus, type Appointment, type QueueEntry } from "@prisma/client";
 import { prisma } from "../prisma";
@@ -325,6 +325,9 @@ router.post("/:id/check-in", staffOnly, async (req, res) => {
 
     if (appointment.scheduledAt.getTime() <= now.getTime() - NO_SHOW_GRACE_PERIOD_MS) {
       throw new ApiError(409, "Check-in grace period has expired");
+    }
+    if (appointment.scheduledAt.getTime() - now.getTime() > CHECK_IN_OPENS_BEFORE_MS) {
+      throw new ApiError(409, "Check-in opens 30 minutes before the appointment");
     }
 
     // 2. 당일(KST) 해당 의사의 최대 queuePosition 조회 후 +1 순번 부여 (1부터 시작)

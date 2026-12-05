@@ -82,3 +82,15 @@ describe("엣지 케이스", () => {
   });
 
 });
+
+describe("체크인 가능 시간", () => {
+  it("예약 30분 전보다 이르면 409, 30분 전부터는 가능", async () => {
+    const doctor = await createDoctor();
+    const early = await createAppointment(doctor.id, (await createPatient("A")).id, new Date(Date.now() + 120 * MIN));
+    const r1 = await request(app).post(`/api/appointments/${early.id}/check-in`);
+    expect(r1.status).toBe(409);
+    expect(r1.body.error).toMatch(/30 minutes/);
+    const soon = await createAppointment(doctor.id, (await createPatient("B")).id, new Date(Date.now() + 20 * MIN));
+    expect((await request(app).post(`/api/appointments/${soon.id}/check-in`)).status).toBe(200);
+  });
+});
