@@ -2,14 +2,15 @@ import { sseService } from "./services/sseService";
 import { protectedMode } from "./middleware/access";
 import app from "./app";
 import { prisma } from "./prisma";
-import { processNoShows } from "./services/noShowProcessor";
+import { closeStaleEntries, processNoShows } from "./services/noShowProcessor";
 
 const port = Number(process.env.PORT ?? 3000);
 
 let pendingNoShows: Promise<number | void> | undefined;
 function runNoShows() {
   if (pendingNoShows) return;
-  pendingNoShows = processNoShows().catch((error: unknown) => {
+  // 지난날 미정리 대기표를 먼저 닫고 노쇼를 처리한다
+  pendingNoShows = closeStaleEntries().then(() => processNoShows()).catch((error: unknown) => {
     console.error("Failed to process appointment no-shows", error);
   }).finally(() => { pendingNoShows = undefined; });
 }
