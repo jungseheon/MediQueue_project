@@ -124,6 +124,8 @@ router.get("/:id/wait", async (req, res) => {
         estimatedWaitMinutes: waitMinutesUntil(estimate.estimatedStartTime, now),
         delayMinutes: estimate.delayMinutes,
         isDelayed: estimate.isAlertTriggered,
+        alertLevel: estimate.alertLevel,
+        isImminent: estimate.isImminent,
       };
     }
   }

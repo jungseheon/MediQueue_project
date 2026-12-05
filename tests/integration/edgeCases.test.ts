@@ -94,3 +94,45 @@ describe("체크인 가능 시간", () => {
     expect((await request(app).post(`/api/appointments/${soon.id}/check-in`)).status).toBe(200);
   });
 });
+
+describe("알고리즘 설정 반영", () => {
+  it("반영할 최근 진료 수(sampleCount)만큼만 EWMA에 반영", async () => {
+    const doctor = await createDoctor();
+    await request(app).put(`/api/algorithm-config/${doctor.id}`).send({ sampleCount: 2 });
+    // 오늘 끝난 초진 2건: 30분, 10분
+    for (const [i, minutes] of [30, 10].entries()) {
+      const appt = await createAppointment(doctor.id, (await createPatient("과거" + i)).id);
+      const e = await createQueueEntry(appt.id, i + 1, "CHECKED_IN");
+      const completedAt = new Date(Date.now() - (2 - i) * 2 * MIN);
+      await prisma.queueEntry.update({
+        where: { id: e.id },
+        data: { status: "COMPLETED", startedAt: new Date(completedAt.getTime() - minutes * MIN), completedAt },
+      });
+    }
+    const appt = await createAppointment(doctor.id, (await createPatient("지금")).id);
+    const e = await createQueueEntry(appt.id, 3, "CHECKED_IN");
+    await request(app).patch(`/api/queue-entries/${e.id}/status`).send({ status: "in_progress" });
+    await prisma.queueEntry.update({ where: { id: e.id }, data: { startedAt: new Date(Date.now() - 10 * MIN) } });
+    const r = await request(app).patch(`/api/queue-entries/${e.id}/status`).send({ status: "completed" });
+    // 최근 2건(10분, 10분)만: 12 → 11.4 → 11.0  (30분까지 반영하면 13.6)
+    expect(r.body.data.updatedEWMA).toBe(11);
+  });
+
+  it("대기 조회에 순서 임박·지연 알림 단계가 설정대로 들어간다", async () => {
+    const doctor = await createDoctor();
+    await request(app).put(`/api/algorithm-config/${doctor.id}`).send({ imminentCount: 0, delayThreshold: 5, reNotifyThreshold: 5 });
+    const scheduledAt = new Date(Date.now() - MIN);
+    const appts = [];
+    for (let i = 0; i < 3; i++) {
+      appts.push(await createAppointment(doctor.id, (await createPatient("P" + i)).id, scheduledAt));
+      await createQueueEntry(appts[i].id, i + 1, "CHECKED_IN");
+    }
+    const waits = await Promise.all(appts.map((a) => request(app).get(`/api/appointments/${a.id}/wait`)));
+    const w = waits.map((r) => r.body.data.waiting);
+    expect(w.map((x) => x.isImminent)).toEqual([true, false, false]);
+    // 초진 13분씩 밀림: 지연 약 12분, 25분 → 단계 2, 4
+    expect(w[0].alertLevel).toBe(0);
+    expect(w[1].alertLevel).toBeGreaterThanOrEqual(2);
+    expect(w[2].alertLevel).toBeGreaterThan(w[1].alertLevel);
+  });
+});

@@ -10,6 +10,7 @@ import {
   getAlgorithmSettings,
   getFirstVisitMap,
   lockDoctorQueue,
+  recentVisitMinutes,
   waitMinutesUntil,
 } from "../services/queueEstimator";
 import { ApiError } from "../errors/apiError";
@@ -69,6 +70,8 @@ router.get("/doctors/:doctorId/queue", async (req, res) => {
         estimatedStartTime: estimate.estimatedStartTime,
         estimatedWaitMinutes: waitMinutesUntil(estimate.estimatedStartTime, now),
         delayMinutes: estimate.delayMinutes,
+        alertLevel: estimate.alertLevel,
+        isImminent: estimate.isImminent,
       })),
     },
   });
@@ -192,23 +195,14 @@ async function updateQueueStatus(queueEntryId: bigint, status: keyof typeof ALLO
         ) ?? false;
       const serviceType = isFirstVisit ? "FIRST_VISIT" : "FOLLOW_UP";
 
-      const actualDurationMinutes = Math.max(
-        1,
-        Math.round((now.getTime() - targetEntry.startedAt.getTime()) / (1000 * 60)),
-      );
-
-      // 통계가 없으면 설정의 초진·재진 기본시간에서 시작한다 (대기열 예상시간 계산과 같은 기준)
+      // 설정의 '반영할 최근 진료 수'(sampleCount)만큼 최근 진료로 EWMA를 다시 계산한다.
+      // 통계가 없을 때와 같이 설정의 초진·재진 기본시간에서 시작한다 (대기열 예상시간 계산과 같은 기준)
       const settings = await getAlgorithmSettings(doctorId, tx);
-      const stat = await tx.serviceTimeStat.findUnique({
-        where: { doctorId_serviceType: { doctorId, serviceType } },
-      });
-      const currentEWMA = stat
-        ? Number(stat.ewmaMinutes)
-        : isFirstVisit
-          ? settings.firstVisitTime
-          : settings.reVisitTime;
-
-      ewma = calculateEWMA(currentEWMA, actualDurationMinutes, settings.alpha);
+      const recent = await recentVisitMinutes(tx, doctorId, isFirstVisit, settings.sampleCount);
+      ewma = recent.reduce(
+        (value, minutes) => calculateEWMA(value, minutes, settings.alpha),
+        isFirstVisit ? settings.firstVisitTime : settings.reVisitTime,
+      );
 
       await tx.serviceTimeStat.upsert({
         where: { doctorId_serviceType: { doctorId, serviceType } },

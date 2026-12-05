@@ -151,6 +151,7 @@ function errorCard(message, action = 'retry') {
 
 function estimateText(item) {
   if (item.estimate) return { start: item.estimate.start, delay: `${item.estimate.delay}분` };
+  if (item.queueStatus === 'in_progress') return { start: '진료 중', delay: '—' };
   return { start: isCheckedIn(item) ? '계산 중' : '체크인 후', delay: '—' };
 }
 
@@ -170,7 +171,7 @@ function queueNote(item) {
 
 function appointmentCard(item) {
   const { start } = estimateText(item);
-  return `<section class="card featured"><h2>${escapeHtml(item.hospitalName)}</h2><p>${escapeHtml(item.doctor)} 의사 · ${escapeHtml(item.department)}</p><span class="badge">${isCheckedIn(item) ? '진료 대기' : '예약 확정'}</span><div class="metrics"><div>예약 시각<strong>${item.time}</strong></div><div>예상 진료<strong>${start}</strong></div></div>${item.estimate?.delay ? `<p><b>예약보다 ${item.estimate.delay}분 지연 예상</b></p>` : ''}${queueNote(item)}<p class="muted">예상 시각은 진료 상황에 따라 달라질 수 있습니다.</p><div class="actions">${button('진료 예정 보기', 'view', item.id, true)}${isCheckedIn(item) ? '' : button('예약 변경 · 취소', 'view', item.id)}</div></section>`;
+  return `<section class="card featured"><h2>${escapeHtml(item.hospitalName)}</h2><p>${escapeHtml(item.doctor)} 의사 · ${escapeHtml(item.department)}</p><span class="badge">${item.queueStatus === 'in_progress' ? '진료 중' : isCheckedIn(item) ? '진료 대기' : '예약 확정'}</span><div class="metrics"><div>예약 시각<strong>${item.time}</strong></div><div>예상 진료<strong>${start}</strong></div></div>${item.estimate?.delay ? `<p><b>예약보다 ${item.estimate.delay}분 지연 예상</b></p>` : ''}${queueNote(item)}<p class="muted">예상 시각은 진료 상황에 따라 달라질 수 있습니다.</p><div class="actions">${button('진료 예정 보기', 'view', item.id, true)}${isCheckedIn(item) ? '' : button('예약 변경 · 취소', 'view', item.id)}</div></section>`;
 }
 
 // 홈의 '최근 알림' (알림 설정의 진료 시각 변경·진료 임박 스위치를 따른다)
@@ -179,8 +180,8 @@ function homeAlert(item) {
   if (!estimate) return '<p class="muted">새로운 알림이 없습니다.</p>';
   const row = (title, text) => `<div class="row"><b>${title}</b><span>${text}</span></div>`;
   if (estimate.called && settings.soon) return row('진료실 호출', '진료실 앞으로 와 주세요.');
-  if (estimate.ahead === 0 && settings.soon) return row('진료 임박', `곧 진료 순서입니다. 예상 진료 시각은 ${estimate.start}입니다.`);
-  if (estimate.delayed && settings.delay) return row('진료 지연 안내', `예약보다 ${estimate.delay}분 늦은 ${estimate.start}에 진료할 예정입니다.`);
+  if (estimate.imminent && settings.soon) return row('진료 임박', `내 앞 ${estimate.ahead}명 · 곧 진료 순서입니다. 예상 진료 시각은 ${estimate.start}입니다.`);
+  if (estimate.delayed && settings.delay) return row(estimate.alertLevel > 1 ? '진료 추가 지연 안내' : '진료 지연 안내', `예약보다 ${estimate.delay}분 늦은 ${estimate.start}에 진료할 예정입니다.`);
   return row('진료 예정 시각 안내', `예상 진료 시각은 ${estimate.start}입니다.`);
 }
 
