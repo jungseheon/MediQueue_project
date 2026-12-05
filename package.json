@@ -16,7 +16,8 @@
     "db:migrate": "prisma migrate deploy",
     "db:migrate:dev": "prisma migrate dev",
     "db:demo": "tsx scripts/demoSeed.ts",
-    "sim:accuracy": "tsx scripts/simulateAccuracy.ts"
+    "sim:accuracy": "tsx scripts/simulateAccuracy.ts",
+    "eval:realdata": "tsx scripts/realDataReplay.ts"
   },
   "repository": {
     "type": "git",
