@@ -53,6 +53,16 @@ describe("GET /api/doctors/:doctorId/queue", () => {
     expectErrorResponse(await request(app).get("/api/doctors/999999/queue"), 404);
   });
 
+  it("진료 중 환자가 있으면 그 진료 예상 종료 + 준비시간 뒤를 다음 환자 시작으로 계산", async () => {
+    const { doctor, entries } = await checkedInQueue(2);
+    const startedAt = new Date(Date.now() - 5 * 60_000);
+    await prisma.queueEntry.update({ where: { id: entries[0].id }, data: { status: "IN_PROGRESS", startedAt } });
+    const res = await request(app).get(`/api/doctors/${doctor.id}/queue`);
+    expect(res.status).toBe(200);
+    // 초진 12분 + 준비 1분
+    expect(new Date(res.body.data.queue[0].estimatedStartTime).getTime()).toBe(startedAt.getTime() + 13 * 60_000);
+  });
+
   it("전날 체크인한 잔여 대기 환자는 당일 대기열 조회에서 제외", async () => {
     const doctor = await createDoctor();
     const yesterdayPatient = await createPatient("전날환자");
@@ -287,6 +297,34 @@ it("지난날의 미처리 대기표는 오늘 대기열과 호출에서 제외�
   expect(cancelled.status).toBe(200);
   const appt = await prisma.appointment.findUniqueOrThrow({ where: { id: entries[0].appointmentId } });
   expect(appt.status).toBe("CANCELLED");
+});
+
+describe("전날 완료 처리하지 못한 진료 중 환자", () => {
+  // 어제 진료 시작 후 완료를 누르지 않은 환자 1명 + 오늘 대기 환자 1명
+  async function staleInProgress() {
+    const { doctor, entries } = await checkedInQueue(2);
+    const yesterday = new Date(Date.now() - 86400000);
+    await prisma.queueEntry.update({
+      where: { id: entries[0].id },
+      data: { status: "IN_PROGRESS", checkedInAt: yesterday, startedAt: yesterday },
+    });
+    return { doctor, stale: entries[0], today: entries[1] };
+  }
+
+  it("오늘 대기 환자의 진료 시작을 막지 않는다", async () => {
+    const { today } = await staleInProgress();
+    const started = await setStatus(today.id, "in_progress");
+    expect(started.status).toBe(200);
+  });
+
+  it("뒤늦게 완료해도 하루 넘게 걸린 시간을 EWMA에 반영하지 않는다", async () => {
+    const { doctor, stale } = await staleInProgress();
+    const completed = await setStatus(stale.id, "completed");
+    expect(completed.status).toBe(200);
+    expect(completed.body.data.updatedEWMA).toBeNull();
+    const stat = await prisma.serviceTimeStat.findFirst({ where: { doctorId: doctor.id } });
+    expect(stat).toBeNull();
+  });
 });
 
 describe("SSEService 연결 안정성 및 Heartbeat", () => {

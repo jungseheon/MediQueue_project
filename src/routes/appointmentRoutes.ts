@@ -1,5 +1,5 @@
 import { patientScope, staffOnly } from "../middleware/access";
-import { assertSlotAvailable, lockAppointment, validatePatientBookingTime } from "../services/booking";
+import { assertSlotAvailable, CHECK_IN_OPENS_BEFORE_MS, lockAppointment, validatePatientBookingTime } from "../services/booking";
 import { Router } from "express";
 import { Prisma, QueueStatus, type Appointment, type QueueEntry } from "@prisma/client";
 import { prisma } from "../prisma";
@@ -124,6 +124,8 @@ router.get("/:id/wait", async (req, res) => {
         estimatedWaitMinutes: waitMinutesUntil(estimate.estimatedStartTime, now),
         delayMinutes: estimate.delayMinutes,
         isDelayed: estimate.isAlertTriggered,
+        alertLevel: estimate.alertLevel,
+        isImminent: estimate.isImminent,
       };
     }
   }
@@ -172,9 +174,10 @@ router.patch("/:id", async (req, res) => {
   if (Object.hasOwn(body, "doctorId")) {
     data.doctorId = parseId(body.doctorId, "doctorId");
   }
+  const owner = patientScope(res);
   if (Object.hasOwn(body, "patientId")) {
     data.patientId = parseId(body.patientId, "patientId");
-    if (patientScope(res) !== undefined && patientScope(res) !== data.patientId) throw new ApiError(403, "Patient access denied");
+    if (owner !== undefined && owner !== data.patientId) throw new ApiError(403, "Patient access denied");
   }
   if (Object.hasOwn(body, "scheduledAt")) {
     const scheduledAt = parseDate(body.scheduledAt, "scheduledAt");
@@ -189,7 +192,6 @@ router.patch("/:id", async (req, res) => {
   }
 
   const appointment = await prisma.$transaction(async (transaction) => {
-    const owner = patientScope(res);
     await lockAppointment(transaction, id, owner);
     const current = await transaction.appointment.findUnique({
       where: { id, patientId: owner },
@@ -312,22 +314,22 @@ router.post("/:id/check-in", staffOnly, async (req, res) => {
       throw new ApiError(409, "Only today's appointments can be checked in");
     }
 
-    // 이미 체크인 진행 중이거나 완료된 경우 중복 체크인 방지
-    if (appointment.queueEntry) {
-      const activeStatuses: QueueStatus[] = ["CHECKED_IN", "IN_PROGRESS", "COMPLETED", "DISAPPEARED"];
-      if (activeStatuses.includes(appointment.queueEntry.status)) {
-        throw new ApiError(409, "Appointment is already checked in");
-      }
-      if (appointment.queueEntry.status === "CANCELLED" || appointment.queueEntry.status === "NO_SHOW") {
-        throw new ApiError(
-          409,
-          `Cannot check in an appointment with status '${appointment.queueEntry.status.toLowerCase()}'`,
-        );
-      }
+    // 예약만 된(booked) 대기표만 체크인할 수 있다. 이미 체크인했거나 취소·노쇼면 409
+    const entryStatus = appointment.queueEntry?.status;
+    if (entryStatus && entryStatus !== "BOOKED") {
+      throw new ApiError(
+        409,
+        entryStatus === "CANCELLED" || entryStatus === "NO_SHOW"
+          ? `Cannot check in an appointment with status '${entryStatus.toLowerCase()}'`
+          : "Appointment is already checked in",
+      );
     }
 
     if (appointment.scheduledAt.getTime() <= now.getTime() - NO_SHOW_GRACE_PERIOD_MS) {
       throw new ApiError(409, "Check-in grace period has expired");
+    }
+    if (appointment.scheduledAt.getTime() - now.getTime() > CHECK_IN_OPENS_BEFORE_MS) {
+      throw new ApiError(409, "Check-in opens 30 minutes before the appointment");
     }
 
     // 2. 당일(KST) 해당 의사의 최대 queuePosition 조회 후 +1 순번 부여 (1부터 시작)

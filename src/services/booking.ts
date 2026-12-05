@@ -15,6 +15,9 @@ export function validatePatientBookingTime(date: Date) {
   }
 }
 
+// 예약 시각 30분 전부터 체크인할 수 있다. 너무 일찍 온 환자가 앞 순번을 받아 정시 환자를 밀어내지 않도록 한다.
+export const CHECK_IN_OPENS_BEFORE_MS = 30 * 60 * 1000;
+
 export const activeBooking = {
   status: "BOOKED",
   OR: [

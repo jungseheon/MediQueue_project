@@ -66,10 +66,11 @@ test('서버 예약을 화면 형식으로 변환', () => {
   assert.match(unknown.hospitalName, /정신건강의학과/);
 });
 
-const waiting = { queuePosition: 3, peopleAhead: 2, isCalled: false, estimatedStartTime: '2026-11-10T05:45:00.000Z', estimatedWaitMinutes: 20, delayMinutes: 15, isDelayed: true };
+const waiting = { queuePosition: 3, peopleAhead: 2, isCalled: false, estimatedStartTime: '2026-11-10T05:45:00.000Z', estimatedWaitMinutes: 20, delayMinutes: 15, isDelayed: true, alertLevel: 2, isImminent: false };
 
 test('대기 정보 응답에서 예상 시각 추출', () => {
-  assert.deepEqual(estimateFromWait(waiting), { start: '14:45', delay: 15, position: 3, ahead: 2, called: false, delayed: true });
+  assert.deepEqual(estimateFromWait(waiting), { start: '14:45', delay: 15, position: 3, ahead: 2, called: false, delayed: true, alertLevel: 2, imminent: false });
+  assert.equal(estimateFromWait({ ...waiting, isImminent: true }).imminent, true);
   assert.equal(estimateFromWait({ ...waiting, isCalled: true }).called, true);
   assert.equal(estimateFromWait(null), null);
 });
