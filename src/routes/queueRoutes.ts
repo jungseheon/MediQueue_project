@@ -19,6 +19,18 @@ import { broadcastDoctorQueue } from "../services/queueBroadcaster";
 
 const router = Router();
 
+type EntryRow = { id: bigint; appointmentId: bigint; queuePosition: number; status: QueueStatus };
+
+// 응답·SSE로 보내는 대기표 요약
+function toEntryJson(entry: EntryRow) {
+  return {
+    id: entry.id.toString(),
+    appointmentId: entry.appointmentId.toString(),
+    queuePosition: entry.queuePosition,
+    status: entry.status.toLowerCase(),
+  };
+}
+
 // 상태 변경 API로 허용되는 상태 전이 규칙
 // (체크인, 부재, 복귀, 취소, 노쇼는 각각 전용 API 또는 예약 취소/노쇼 프로세스로만 처리)
 const ALLOWED_STATUS_TRANSITIONS: Record<"IN_PROGRESS" | "COMPLETED" | "CANCELLED", QueueStatus[]> = {
@@ -270,29 +282,15 @@ router.post("/queue-entries/:id/call", async (req, res) => {
   const doctorName = updatedEntry.appointment.doctor.displayName;
   const callMessage = `${patientName}님, ${department} (${doctorName} 의사실)로 들어오세요.`;
 
-  // SSE 브로드캐스트: 환자 호출 이벤트 전송
+  // 순번·예상 시간은 바뀌지 않으므로 재계산 없이 호출 이벤트만 보낸다
+  const queueEntry = toEntryJson(updatedEntry);
   sseService.broadcastQueueUpdate(updatedEntry.appointment.doctorId.toString(), {
     type: "PATIENT_CALLED",
-    queueEntry: {
-      id: updatedEntry.id.toString(),
-      appointmentId: updatedEntry.appointmentId.toString(),
-      queuePosition: updatedEntry.queuePosition,
-      status: updatedEntry.status.toLowerCase(),
-    },
+    queueEntry,
     callMessage,
   });
 
-  res.json({
-    data: {
-      queueEntry: {
-        id: updatedEntry.id.toString(),
-        appointmentId: updatedEntry.appointmentId.toString(),
-        queuePosition: updatedEntry.queuePosition,
-        status: updatedEntry.status.toLowerCase(),
-      },
-      callMessage,
-    },
-  });
+  res.json({ data: { queueEntry, callMessage } });
 });
 
 // POST /api/queue-entries/:id/disappear (호출 후 부재중 -> 'disappeared' 상태 변경 및 순번 1~2칸 뒤로 연기)
@@ -340,93 +338,52 @@ router.post("/queue-entries/:id/disappear", async (req, res) => {
     if (!targetEntry.checkedInAt || !isSameKstDay(targetEntry.checkedInAt, new Date())) {
       throw new ApiError(409, "Queue entry belongs to a previous day");
     }
-    const { start, end } = getKstDayRange(targetEntry.checkedInAt);
-    const newDisappearCount = targetEntry.disappearCount + 1;
+    const disappearCount = targetEntry.disappearCount + 1;
+    const from = targetEntry.queuePosition;
 
-    // 부재 2회 초과 시 no_show로 전환
-    if (newDisappearCount > 2) {
+    // 부재 3회째면 노쇼로 전환하고 순번은 그대로 둔다
+    if (disappearCount > 2) {
       const updated = await tx.queueEntry.update({
         where: { id: queueEntryId },
-        data: { status: "NO_SHOW", calledAt: null, disappearCount: newDisappearCount },
+        data: { status: "NO_SHOW", calledAt: null, disappearCount },
       });
-
       return {
-        message: `${patientName} 환자가 부재 ${newDisappearCount}회로 'no_show' 처리되었습니다.`,
-        updatedEntry: {
-          id: updated.id.toString(),
-          appointmentId: updated.appointmentId.toString(),
-          queuePosition: updated.queuePosition,
-          status: updated.status.toLowerCase(),
-          disappearCount: updated.disappearCount,
-        },
+        message: `${patientName} 환자가 부재 ${disappearCount}회로 'no_show' 처리되었습니다.`,
+        updatedEntry: { ...toEntryJson(updated), disappearCount },
       };
     }
 
-    // 현재 환자 바로 뒤에 대기 중인 환자들 (최대 delayPositions명, 순서대로)
-    const subsequentEntries = await tx.queueEntry.findMany({
+    // 바로 뒤에 대기 중인 환자들 (최대 delayPositions명, 순서대로)
+    const { start, end } = getKstDayRange(targetEntry.checkedInAt);
+    const behind = await tx.queueEntry.findMany({
       where: {
         appointment: { doctorId },
         status: { in: ACTIVE_WAITING_STATUSES },
         checkedInAt: { gte: start, lt: end },
-        queuePosition: { gt: targetEntry.queuePosition },
+        queuePosition: { gt: from },
       },
       orderBy: { queuePosition: "asc" },
       take: delayPositions,
     });
 
-    if (subsequentEntries.length === 0) {
-      // 뒤에 대기 환자가 없으면 순번 유지, 상태만 DISAPPEARED로 변경
-      const updated = await tx.queueEntry.update({
-        where: { id: queueEntryId },
-        data: { status: "DISAPPEARED", calledAt: null, disappearCount: newDisappearCount },
-      });
-
-      return {
-        message: `${patientName} 환자가 부재중으로 'disappeared'(자리비움) 처리되었습니다 (${newDisappearCount}/2회). 대기열의 마지막 순번이므로 순번(${targetEntry.queuePosition}번)은 유지됩니다.`,
-        updatedEntry: {
-          id: updated.id.toString(),
-          appointmentId: updated.appointmentId.toString(),
-          queuePosition: updated.queuePosition,
-          status: updated.status.toLowerCase(),
-          disappearCount: updated.disappearCount,
-        },
-      };
-    }
-
     // 순번을 한 칸씩 돌린다: 뒤 환자들은 각각 바로 앞 사람의 순번을 받고,
-    // 대상 환자는 마지막으로 앞지른 환자의 순번을 받는다. (순번이 연속되지 않아도 정확함)
-    const positions = [
-      targetEntry.queuePosition,
-      ...subsequentEntries.map((entry) => entry.queuePosition),
-    ];
-    for (const [index, entry] of subsequentEntries.entries()) {
-      await tx.queueEntry.update({
-        where: { id: entry.id },
-        data: { queuePosition: positions[index] },
-      });
+    // 대상 환자는 마지막으로 앞지른 환자의 순번을 받는다. (순번이 연속되지 않아도 정확함, 뒤에 아무도 없으면 그대로)
+    const positions = [from, ...behind.map((entry) => entry.queuePosition)];
+    for (const [index, entry] of behind.entries()) {
+      await tx.queueEntry.update({ where: { id: entry.id }, data: { queuePosition: positions[index] } });
     }
-
-    const actualShift = subsequentEntries.length;
-    const targetNewPosition = positions[positions.length - 1];
+    const to = positions[positions.length - 1];
     const updated = await tx.queueEntry.update({
       where: { id: queueEntryId },
-      data: {
-        queuePosition: targetNewPosition,
-        status: "DISAPPEARED",
-        calledAt: null,
-        disappearCount: newDisappearCount,
-      },
+      data: { queuePosition: to, status: "DISAPPEARED", calledAt: null, disappearCount },
     });
 
+    const prefix = `${patientName} 환자가 부재중으로 'disappeared'(자리비움) 처리되었습니다 (${disappearCount}/2회).`;
     return {
-      message: `${patientName} 환자가 호출 시 부재중으로 'disappeared'(자리비움) 처리되었으며 (${newDisappearCount}/2회), 순번이 ${actualShift}칸 뒤로 연기되었습니다. (기존: ${targetEntry.queuePosition}번 -> 변경: ${targetNewPosition}번)`,
-      updatedEntry: {
-        id: updated.id.toString(),
-        appointmentId: updated.appointmentId.toString(),
-        queuePosition: updated.queuePosition,
-        status: updated.status.toLowerCase(),
-        disappearCount: updated.disappearCount,
-      },
+      message: behind.length
+        ? `${prefix} 순번이 ${behind.length}칸 뒤로 연기되었습니다. (기존: ${from}번 -> 변경: ${to}번)`
+        : `${prefix} 대기열의 마지막 순번이므로 순번(${from}번)은 유지됩니다.`,
+      updatedEntry: { ...toEntryJson(updated), disappearCount },
     };
   });
 
@@ -487,12 +444,7 @@ router.post("/queue-entries/:id/return", async (req, res) => {
   res.json({
     data: {
       message: `${patientName} 환자가 복귀하여 대기 상태(checked_in)로 전환되었습니다. (현재 순번: ${updated.queuePosition}번)`,
-      updatedEntry: {
-        id: updated.id.toString(),
-        appointmentId: updated.appointmentId.toString(),
-        queuePosition: updated.queuePosition,
-        status: updated.status.toLowerCase(),
-      },
+      updatedEntry: toEntryJson(updated),
     },
   });
 });
