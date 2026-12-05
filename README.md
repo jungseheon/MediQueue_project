@@ -58,6 +58,8 @@ docker exec -i mediqueue-db sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB' < dum
 
 `dump.sql`은 스키마 없이 데이터만 담고 있으므로 migration을 적용한 빈 DB에 한 번만 복원한다.
 
+`dump.sql`의 31번 의사(실데이터 의사, 한방 외래)와 환자 36~198번은 공개된 실제 외래 진료 기록에서 가져온 진료 완료 189건이다. 출처·라이선스와 바꾼 값은 `data/hangu/SOURCE.md`, 다시 만드는 방법은 `scripts/realDataDump.ts`에 있다. 31번 의사의 예측 진료시간(EWMA)은 이 기록으로 계산된 값이다.
+
 `dump.sql`의 예약은 10월 데이터라 오늘 대기열이 비어 있다. 시연 전에는 아래 명령으로 오늘(한국 시간) 기준 데이터를 만든다.
 
 ~~~sh
