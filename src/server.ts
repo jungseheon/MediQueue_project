@@ -24,16 +24,24 @@ const server = app.listen(port, protectedMode ? (process.env.HOST ?? "127.0.0.1"
 });
 
 let stopping = false;
+function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  clearInterval(noShowTimer);
+  const deadline = setTimeout(() => process.exit(1), 15_000);
+  deadline.unref();
+  server.close(() => {
+    void Promise.resolve(pendingNoShows).then(() => prisma.$disconnect()).then(() => process.exit(0));
+  });
+  sseService.closeAll();
+}
+
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, () => {
-    if (stopping) return;
-    stopping = true;
-    clearInterval(noShowTimer);
-    const deadline = setTimeout(() => process.exit(1), 15_000);
-    deadline.unref();
-    server.close(() => {
-      void Promise.resolve(pendingNoShows).then(() => prisma.$disconnect()).then(() => process.exit(0));
-    });
-    sseService.closeAll();
+  process.on(signal, shutdown);
+}
+
+if (process.send) {
+  process.on("message", (message) => {
+    if (message === "shutdown") shutdown();
   });
 }

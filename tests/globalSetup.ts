@@ -25,6 +25,9 @@ export async function setup(project: TestProject) {
     execFileSync("npx", ["--no-install", "prisma", "migrate", "deploy"], {
       env: { ...process.env, DATABASE_URL: url },
       stdio: "pipe",
+
+      // windows에서 npx가 spawn될 때, shell이 false이면 prisma migrate deploy가 실행되지 않고 에러를 발생시킴.
+      shell: process.platform === "win32",
     });
     return cleanup;
   } catch (error) {

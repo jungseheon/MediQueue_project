@@ -4,7 +4,7 @@ import { Router } from "express";
 import { Prisma, QueueStatus, type Appointment, type QueueEntry } from "@prisma/client";
 import { prisma } from "../prisma";
 import { ApiError } from "../errors/apiError";
-import { parseBody, parseDate, parseId, parseStatus } from "../utils/parsers";
+import { parseBody, parseDate, parseId, parseStatus, parseVisitType } from "../utils/parsers";
 import { NO_SHOW_GRACE_PERIOD_MS, processNoShows } from "../services/noShowProcessor";
 import {
   ACTIVE_WAITING_STATUSES,
@@ -152,14 +152,22 @@ router.post("/", async (req, res) => {
   const body = parseBody(req.body);
   const owner = patientScope(res);
   const doctorId = parseId(body.doctorId, "doctorId");
-  const patientId = owner !== undefined && body.patientId === undefined ? owner : parseId(body.patientId, "patientId");
+  const patientId =
+    owner !== undefined && body.patientId === undefined
+      ? owner
+      : parseId(body.patientId, "patientId");
   if (owner !== undefined && patientId !== owner) throw new ApiError(403, "Patient access denied");
   const scheduledAt = parseDate(body.scheduledAt, "scheduledAt");
   if (scheduledAt.getTime() <= Date.now()) throw new ApiError(400, "scheduledAt must be in the future");
   if (owner !== undefined) validatePatientBookingTime(scheduledAt);
-  const appointment = await prisma.$transaction(async tx => {
+  const visitType = parseVisitType(body.visitType);
+
+  const appointment = await prisma.$transaction(async (tx) => {
     await assertSlotAvailable(tx, doctorId, patientId, scheduledAt);
-    return tx.appointment.create({ data: { doctorId, patientId, scheduledAt }, include: appointmentInclude });
+    return tx.appointment.create({
+      data: { doctorId, patientId, scheduledAt, visitType },
+      include: appointmentInclude,
+    });
   });
 
   res.status(201).json({ data: serializeAppointment(appointment) });
@@ -169,7 +177,14 @@ router.post("/", async (req, res) => {
 router.patch("/:id", async (req, res) => {
   const id = parseId(req.params.id, "id");
   const body = parseBody(req.body);
-  const data: { doctorId?: bigint; patientId?: bigint; scheduledAt?: Date; status?: Appointment["status"] } = {};
+  //수정: visitType 타입 추가
+  const data: { 
+    doctorId?: bigint; 
+    patientId?: bigint; 
+    scheduledAt?: Date; 
+    status?: Appointment["status"];
+    visitType?: string;
+   } = {};
 
   if (Object.hasOwn(body, "doctorId")) {
     data.doctorId = parseId(body.doctorId, "doctorId");
@@ -187,6 +202,12 @@ router.patch("/:id", async (req, res) => {
   if (Object.hasOwn(body, "status")) {
     data.status = parseStatus(body.status);
   }
+
+  // 추가: visitType 파싱 및 유효성 검사
+  if (Object.hasOwn(body, "visitType")) {
+    data.visitType = parseVisitType(body.visitType);
+  }
+
   if (Object.keys(data).length === 0) {
     throw new ApiError(400, "At least one appointment field is required");
   }
@@ -205,12 +226,14 @@ router.patch("/:id", async (req, res) => {
 
     const changesDetails =
       data.doctorId !== undefined || data.patientId !== undefined || data.scheduledAt !== undefined;
-    if (changesDetails && current.status === "CANCELLED") {
+    const changesVisitType = data.visitType !== undefined;
+
+    if ((changesDetails || changesVisitType) && current.status === "CANCELLED") {
       throw new ApiError(409, "A cancelled appointment cannot be modified");
     }
-    // 체크인 이후(대기·진료 중·완료)에는 의사·환자·일시를 바꾸면 대기열이 어긋나므로 막는다
+    // 체크인 이후(대기·진료 중·완료)에는 의사·환자·일시·진료유형을 바꾸면 대기열이 어긋나므로 막는다
     if (
-      (changesDetails || data.status === "CANCELLED") &&
+      (changesDetails || changesVisitType || data.status === "CANCELLED") &&
       current.queueEntry &&
       !NOT_CHECKED_IN_STATUSES.includes(current.queueEntry.status)
     ) {

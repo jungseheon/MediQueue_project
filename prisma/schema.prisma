@@ -48,6 +48,9 @@ model Appointment {
   patientId   BigInt            @map("patient_id")
   scheduledAt DateTime          @map("scheduled_at") @db.Timestamptz //예약 일시
   status      AppointmentStatus @default(BOOKED) //예약 상태
+//추가
+  visitType String? @map("visit_type") // 진료 유형 (first_visit | follow_up)
+
 
   // 관계 설정
   doctor     Doctor      @relation(fields: [doctorId], references: [id])

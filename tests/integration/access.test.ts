@@ -29,7 +29,11 @@ it("환자 세션에서는 본인 예약만 조회·변경하고 병원 전용 �
   const tomorrow = new Date(Date.now() + 86400000).toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" });
   const scheduledAt = new Date(tomorrow + "T13:30:00+09:00");
   const otherAppt = await createAppointment(doctor.id, other.id, scheduledAt);
-  const payload = { doctorId: String(doctor.id), scheduledAt: new Date(scheduledAt.getTime() + 3600000).toISOString() };
+  const payload = { 
+    doctorId: String(doctor.id), 
+    scheduledAt: new Date(scheduledAt.getTime() + 3600000).toISOString(),
+    visitType: "first_visit",
+  };
   expect((await request(app).post("/api/appointments").set(headers).send({ ...payload, scheduledAt: tomorrow + "T02:00:00+09:00" })).status).toBe(400);
   const own = await request(app).post("/api/appointments").set(headers).send(payload);
   expect(own.status).toBe(201);
