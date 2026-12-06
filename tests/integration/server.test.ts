@@ -13,7 +13,7 @@ it("운영 서버에서 양쪽 화면을 제공하고 SSE 구독 중에도 정�
   const doctor = await createDoctor();
   const child = spawn(process.execPath, ["--import", "tsx", "src/server.ts"], {
     env: { ...process.env, NODE_ENV: "production", HOST: "127.0.0.1", PORT: "0", AUTH_PROXY_SECRET: secret },
-    stdio: ["ignore", "pipe", "inherit"],
+    stdio: ["ignore", "pipe", "inherit", "ipc"],
   });
   const exit = once(child, "exit");
   const deadline = AbortSignal.timeout(8000);
@@ -43,7 +43,11 @@ it("운영 서버에서 양쪽 화면을 제공하고 SSE 구독 중에도 정�
     const reader = stream.body!.getReader();
     const connected = await reader.read();
     expect(new TextDecoder().decode(connected.value)).toContain("CONNECTED");
-    child.kill("SIGTERM");
+    if (process.platform === "win32") {
+      child.send("shutdown");
+    } else {
+      child.kill("SIGTERM");
+    }
     expect((await reader.read()).done).toBe(true);
     expect(await exit).toEqual([0, null]);
   } finally {

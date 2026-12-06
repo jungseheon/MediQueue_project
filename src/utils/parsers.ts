@@ -85,3 +85,13 @@ export function parseText(value: unknown, field: string, maxLength = 50): string
   }
   return value.trim();
 }
+
+const VALID_VISIT_TYPES = ["first_visit", "follow_up"] as const;
+export type VisitType = (typeof VALID_VISIT_TYPES)[number];
+
+export function parseVisitType(value: unknown): VisitType {
+  if (typeof value === "string" && VALID_VISIT_TYPES.includes(value as VisitType)) {
+    return value as VisitType;
+  }
+  throw new ApiError(400, "올바르지 않은 진료 유형입니다.");
+}

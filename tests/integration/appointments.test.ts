@@ -35,7 +35,12 @@ describe("POST /api/appointments", () => {
 
     const res = await request(app)
       .post("/api/appointments")
-      .send({ doctorId: doctor.id.toString(), patientId: Number(patient.id), scheduledAt });
+      .send({
+        doctorId: doctor.id.toString(),
+        patientId: Number(patient.id),
+        scheduledAt,
+        visitType: "first_visit",
+      });
 
     expect(res.status).toBe(201);
     expect(res.body.data).toMatchObject({
@@ -43,6 +48,7 @@ describe("POST /api/appointments", () => {
       patientId: patient.id.toString(),
       scheduledAt,
       status: "booked",
+      visitType: "first_visit",
       doctor: { displayName: "김의사", department: "내과" },
       patient: { displayName: "이환자" },
       queueEntry: null,
@@ -51,9 +57,22 @@ describe("POST /api/appointments", () => {
 
   it("필드 누락·잘못된 형식은 400, 없는 의사·환자는 400", async () => {
     const { doctor, patient } = await setup();
-    const valid = { doctorId: doctor.id.toString(), patientId: patient.id.toString(), scheduledAt: futureIso(48) };
+    const baseWithoutVisitType = {
+      doctorId: doctor.id.toString(),
+      patientId: patient.id.toString(),
+      scheduledAt: futureIso(48),
+    };
+    const valid = { ...baseWithoutVisitType, visitType: "first_visit" };
 
-    for (const body of [{}, { ...valid, scheduledAt: "내일" }, { ...valid, doctorId: "0" }, { ...valid, doctorId: "999999" }, { ...valid, patientId: "999999" }]) {
+    for (const body of [
+      {},
+      baseWithoutVisitType, // visitType 누락
+      { ...valid, visitType: "invalid" }, // 허용되지 않는 진료 유형
+      { ...valid, scheduledAt: "내일" },
+      { ...valid, doctorId: "0" },
+      { ...valid, doctorId: "999999" },
+      { ...valid, patientId: "999999" },
+    ]) {
       const res = await request(app).post("/api/appointments").send(body);
       expectErrorResponse(res, 400);
     }
@@ -62,7 +81,11 @@ describe("POST /api/appointments", () => {
 
   it("과거 시각이나 시간대 없는 날짜, 달력에 없는 날짜는 400", async () => {
     const { doctor, patient } = await setup();
-    const base = { doctorId: doctor.id.toString(), patientId: patient.id.toString() };
+    const base = {
+      doctorId: doctor.id.toString(),
+      patientId: patient.id.toString(),
+      visitType: "first_visit",
+    };
     const pastIso = new Date(Date.now() - 10 * 60_000).toISOString();
 
     for (const scheduledAt of [
@@ -143,6 +166,29 @@ describe("PATCH /api/appointments/:id", () => {
     const res = await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: futureIso(72) });
     expectErrorResponse(res, 409);
   });
+
+  it("visitType 수정은 허용된 값만 가능하고 체크인 이후에는 409", async () => {
+    const { doctor, patient } = await setup();
+    const appt = await createAppointment(doctor.id, patient.id, new Date(Date.now() + HOUR));
+
+    const updated = await request(app)
+      .patch(`/api/appointments/${appt.id}`)
+      .send({ visitType: "follow_up" });
+    expect(updated.status).toBe(200);
+    expect(updated.body.data.visitType).toBe("follow_up");
+
+    expectErrorResponse(
+      await request(app).patch(`/api/appointments/${appt.id}`).send({ visitType: "wrong" }),
+      400,
+    );
+
+    await createQueueEntry(appt.id, 1, "CHECKED_IN");
+    expectErrorResponse(
+      await request(app).patch(`/api/appointments/${appt.id}`).send({ visitType: "first_visit" }),
+      409,
+    );
+  });
+
 });
 
 describe("DELETE /api/appointments/:id", () => {
@@ -224,11 +270,17 @@ describe("예약 충돌 처리", () => {
     const otherPatient = await createPatient("환자2");
     const start = new Date(Date.now() + HOUR);
     start.setUTCSeconds(0, 0);
-    const first = { doctorId: String(doctor.id), patientId: String(patient.id), scheduledAt: start.toISOString() };
+    const first = { 
+      doctorId: String(doctor.id), 
+      patientId: String(patient.id), 
+      scheduledAt: start.toISOString(),
+      visitType: "first_visit",
+    };
     const second = {
       doctorId: String(key === "doctor" ? doctor.id : otherDoctor.id),
       patientId: String(key === "patient" ? patient.id : otherPatient.id),
       scheduledAt: new Date(start.getTime() + 1000).toISOString(),
+      visitType: "first_visit",
     };
     const results = await Promise.all([first, second].map(body => request(app).post("/api/appointments").send(body)));
     expect(results.map(r => r.status).sort()).toEqual([201, 409]);
