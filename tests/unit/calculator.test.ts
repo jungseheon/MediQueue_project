@@ -146,3 +146,30 @@ describe("calculateQueueWaitTimes", () => {
     expect(slowNext.delayMinutes).toBeGreaterThanOrEqual(fastNext.delayMinutes);
   });
 });
+
+describe("calculateQueueWaitTimes 부재·알림 단계·임박", () => {
+  const base = new Date("2026-12-01T05:00:00Z");
+  const at = (min: number) => new Date(base.getTime() + min * 60_000);
+  const item = (ticketId: number, isAbsent = false) => ({ ticketId, appointmentTime: base, isFirstVisit: false, isAbsent });
+
+  it("부재 환자는 순서상 자리만 두고 뒤 환자의 예상 시각을 밀지 않는다", () => {
+    // 재진 8분 + 준비 1분
+    const [a, absent, b] = calculateQueueWaitTimes([item(1), item(2, true), item(3)], 10, base);
+    expect(a.estimatedStartTime).toEqual(at(0));
+    expect(absent.estimatedStartTime).toEqual(at(9));
+    expect(b.estimatedStartTime).toEqual(at(9));
+  });
+
+  it("지연이 기준을 넘으면 재알림 간격마다 알림 단계가 1씩 오른다", () => {
+    const list = [1, 2, 3, 4].map((id) => item(id));
+    // 지연: 0, 9, 18, 27분 / 기준 10분, 재알림 5분
+    const levels = calculateQueueWaitTimes(list, 10, base, 10, 12, 8, 1, { reNotifyThreshold: 5 }).map((r) => r.alertLevel);
+    expect(levels).toEqual([0, 0, 2, 4]);
+  });
+
+  it("앞 대기자가 imminentCount명 이하면 임박 대상 (부재 환자는 세지 않음)", () => {
+    const list = [item(1), item(2, true), item(3), item(4)];
+    const imminent = calculateQueueWaitTimes(list, 10, base, 10, 12, 8, 1, { imminentCount: 1 }).map((r) => r.isImminent);
+    expect(imminent).toEqual([true, true, true, false]);
+  });
+});

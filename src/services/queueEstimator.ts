@@ -138,7 +138,8 @@ export async function estimateDoctorQueue(doctorId: bigint, now = new Date()) {
       ? firstVisitTime
       : revisitTime;
     previousFinish = new Date(
-      Math.max(now.getTime(), inProgress.startedAt.getTime() + expectedMinutes * 60_000),
+      // 대기 환자와 같이 진료 후 환자 교체 준비시간까지 더한다
+      Math.max(now.getTime(), inProgress.startedAt.getTime() + (expectedMinutes + settings.prepTime) * 60_000),
     );
   }
 
@@ -147,6 +148,7 @@ export async function estimateDoctorQueue(doctorId: bigint, now = new Date()) {
       ticketId: Number(entry.id),
       appointmentTime: entry.appointment.scheduledAt,
       isFirstVisit: isFirstVisit(entry.appointment.patientId),
+      isAbsent: entry.status === "DISAPPEARED",
     })),
     (firstVisitTime + revisitTime) / 2,
     previousFinish,
@@ -154,6 +156,7 @@ export async function estimateDoctorQueue(doctorId: bigint, now = new Date()) {
     firstVisitTime,
     revisitTime,
     settings.prepTime,
+    settings,
   );
 
   return entries.map((entry, index) => ({
@@ -161,6 +164,33 @@ export async function estimateDoctorQueue(doctorId: bigint, now = new Date()) {
     isFirstVisit: isFirstVisit(entry.appointment.patientId),
     estimate: estimates[index],
   }));
+}
+
+/**
+ * 의사의 최근 완료 진료 중 초진(또는 재진)만 골라, 오래된 것부터 진료시간(분)을 최대 limit개 돌려준다.
+ * 환자가 이 의사에게 처음 완료한 진료가 초진이다. 시작과 완료 날짜(KST)가 다른 진료는 실제 진료시간이 아니므로 뺀다.
+ */
+export async function recentVisitMinutes(db: Db, doctorId: bigint, isFirstVisit: boolean, limit: number) {
+  const rows = await db.$queryRaw<{ minutes: number }[]>`
+    WITH visits AS (
+      SELECT entries.started_at, entries.completed_at,
+        ROW_NUMBER() OVER (PARTITION BY appointments.patient_id ORDER BY entries.completed_at) = 1 AS first_visit
+      FROM queue_entries AS entries
+      JOIN appointments ON appointments.id = entries.appointment_id
+      WHERE appointments.doctor_id = ${doctorId}
+        AND entries.status = 'completed'::"QueueStatus"
+        AND entries.started_at IS NOT NULL AND entries.completed_at IS NOT NULL
+    ), recent AS (
+      SELECT started_at, completed_at FROM visits
+      WHERE first_visit = ${isFirstVisit}
+        AND (started_at AT TIME ZONE 'Asia/Seoul')::date = (completed_at AT TIME ZONE 'Asia/Seoul')::date
+      ORDER BY completed_at DESC
+      LIMIT ${limit}
+    )
+    SELECT GREATEST(1, ROUND(EXTRACT(EPOCH FROM completed_at - started_at) / 60))::int AS minutes
+    FROM recent ORDER BY completed_at
+  `;
+  return rows.map((row) => row.minutes);
 }
 
 // 예상 시작 시각까지 남은 분 (이미 지났으면 0)

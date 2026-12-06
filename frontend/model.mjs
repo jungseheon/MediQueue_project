@@ -117,6 +117,8 @@ export function estimateFromWait(waiting) {
     ahead: waiting.peopleAhead,
     called: waiting.isCalled === true,
     delayed: waiting.isDelayed === true,
+    alertLevel: waiting.alertLevel ?? 0, // 2 이상이면 재알림 간격만큼 더 늦어진 것
+    imminent: waiting.isImminent === true, // 병원 설정의 '순서 임박 알림(N명 전)' 기준
   };
 }
 
