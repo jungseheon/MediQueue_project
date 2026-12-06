@@ -1,5 +1,5 @@
-import { splitKst, today, shiftDate, formatDate, buildHospitals, searchHospitals, fromApi, applyWait, isCheckedIn, available, validate } from './model.mjs';
-import { api } from './api.mjs';
+import { splitKst, today, nowTime, shiftDate, formatDate, buildHospitals, searchHospitals, fromApi, applyWait, isCheckedIn, available, validate, VISIT_TYPES, visitTypeLabel, suggestVisitType, detectAlerts, isImminent, streamDoctorIds } from './model.mjs';
+import { api, streamUrl } from './api.mjs';
 
 // ---------- 상태 ----------
 const settingsKey = 'mediqueue-patient-settings';
@@ -15,7 +15,16 @@ let appointments = [];
 let load = { status: 'loading', error: '' };                       // 의사·환자·내 예약 불러오기 상태
 let slots = { doctorId: null, status: 'idle', error: '', items: [] }; // 선택한 의사의 예약 현황
 let busy = false;                                                    // 예약·변경·취소 요청 중
-let draft = { hospitalId: null, doctorId: null, date: today(), time: '' }; // 의사 목록을 받은 뒤 첫 병원으로 채움
+let draft = { hospitalId: null, doctorId: null, date: today(), time: '', visitType: 'first_visit' }; // 의사 목록을 받은 뒤 첫 병원으로 채움
+// 지연·임박 알림 기록 (최신순)과 예약별 마지막 대기 정보.
+// 새로고침해도 같은 알림이 다시 뜨지 않도록 이 탭이 열려 있는 동안(sessionStorage) 유지한다.
+const alertKey = 'mediqueue-patient-alerts';
+let alertLog = [];
+let lastEstimates = {};
+try {
+  const saved = JSON.parse(sessionStorage.getItem(alertKey));
+  if (saved?.date === today() && Array.isArray(saved.log)) { alertLog = saved.log; lastEstimates = saved.last ?? {}; }
+} catch { /* 저장소를 못 쓰면 이번 화면에서만 유지 */ }
 let editingId = null;
 let query = '';
 let tab = 'today';
@@ -33,12 +42,12 @@ const button = (text, action, id = '', primary = false, disabled = false) =>
   `<button class="${primary ? 'primary' : ''}" data-action="${action}" data-id="${escapeHtml(id)}" ${disabled ? 'disabled' : ''}>${text}</button>`;
 
 let noticeTimer;
-function notify(message) {
+function notify(message, duration = 3000) {
   const notice = document.querySelector('#notice');
   notice.textContent = '';
   clearTimeout(noticeTimer);
   requestAnimationFrame(() => { notice.textContent = message; });
-  noticeTimer = setTimeout(() => { notice.textContent = ''; }, 3000);
+  noticeTimer = setTimeout(() => { notice.textContent = ''; }, duration);
 }
 
 function saveSettings() {
@@ -52,6 +61,7 @@ function syncDraft() {
   if (hospital?.doctors.some(doctor => doctor.id === draft.doctorId)) return;
   const first = hospital ?? hospitals[0];
   draft = { ...draft, hospitalId: first?.id ?? null, doctorId: first?.doctors[0]?.id ?? null, time: '' };
+  draft.visitType = suggestVisitType(appointments, draft.doctorId);
 }
 
 // 의사 목록, 환자 정보, 내 예약을 불러온다.
@@ -70,11 +80,14 @@ async function loadAppointments({ quiet = false } = {}) {
     const mine = await api.myAppointments(me.id);
     const items = await attachEstimates(mine.map(item => fromApi(item, clinics)));
     if (version !== loadVersion) return;
+    const previous = appointments;
     hospitals = clinics;
     patient = me;
-    syncDraft();
     appointments = items;
+    syncDraft();
     load = { status: 'ready', error: '' };
+    announce(previous, items);
+    syncStreams();
   } catch (error) {
     if (version !== loadVersion) return;
     if (error.status === 401 || error.status === 403) {
@@ -99,14 +112,109 @@ async function attachEstimates(list) {
   });
 }
 
-// 진료 진행에 따라 예상 시각이 바뀌므로 30초마다 다시 불러온다.
-// 예약 화면에서 입력 중이거나 확인 창이 열려 있으면 화면이 바뀌지 않도록 건너뛴다.
-const REFRESH_MS = 30_000;
+// ---------- 실시간 갱신 ----------
+// 오늘 예약한 의사의 대기열 스트림(SSE)을 구독하고, 갱신 신호가 오면 내 대기 정보만 다시 불러온다.
+// 스트림을 쓸 수 없으면(연결 실패, 권한 없음) 30초마다 새로고침한다.
+const streams = new Map(); // doctorId → EventSource
+let live = 'off';          // 'live' 실시간 연결 | 'connecting' 연결 중 | 'polling' 자동 새로고침 | 'off' 오늘 예약 없음
+let refreshTimer = null;
+let pendingRefresh = false; // 입력 중이라 미룬 갱신
+
+const currentPage = () => location.hash.slice(1) || 'home';
+// 예약 화면에서 입력 중이거나 확인 창이 열려 있으면 화면을 바꾸지 않는다.
+const canRefreshNow = () => !(document.hidden || busy || dialog.open || currentPage() === 'search' || load.status !== 'ready');
+
+function requestRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => { // 연속 이벤트를 한 번으로 묶는다
+    if (!canRefreshNow()) { pendingRefresh = true; return; }
+    pendingRefresh = false;
+    loadAppointments({ quiet: true });
+  }, 300);
+}
+
+function flushPendingRefresh() {
+  if (pendingRefresh) requestRefresh();
+}
+
+function updateLive() {
+  const sources = [...streams.values()];
+  let next = 'off';
+  if (sources.length) {
+    if (sources.every(source => source.readyState === EventSource.OPEN)) next = 'live';
+    else if (sources.some(source => source.readyState === EventSource.CLOSED)) next = 'polling';
+    else next = 'connecting';
+  }
+  if (next === live) return;
+  live = next;
+  if (currentPage() !== 'search' && load.status === 'ready') render();
+}
+
+function openStream(doctorId) {
+  const source = new EventSource(streamUrl(doctorId));
+  let connectedOnce = false;
+  source.onopen = updateLive;
+  source.onerror = updateLive; // 끊기면 브라우저가 자동으로 다시 연결한다. 권한 오류 등으로 닫히면 'polling'
+  source.onmessage = event => {
+    let data;
+    try { data = JSON.parse(event.data); } catch { return; }
+    if (data.type === 'CONNECTED') {
+      if (connectedOnce) requestRefresh(); // 재연결: 끊긴 동안 놓친 변경을 반영
+      connectedOnce = true;
+      updateLive();
+      return;
+    }
+    requestRefresh(); // QUEUE_UPDATED, PATIENT_CALLED 등 대기열이 바뀌었다는 신호
+  };
+  return source;
+}
+
+function syncStreams() {
+  const wanted = typeof EventSource === 'undefined' ? [] : streamDoctorIds(appointments);
+  for (const [doctorId, source] of streams) {
+    if (!wanted.includes(doctorId)) { source.close(); streams.delete(doctorId); }
+  }
+  for (const doctorId of wanted) {
+    const existing = streams.get(doctorId);
+    if (existing && existing.readyState !== EventSource.CLOSED) continue;
+    existing?.close();
+    streams.set(doctorId, openStream(doctorId));
+  }
+  updateLive();
+}
+
+// 실시간 연결이 없으면 30초마다, 연결돼 있어도 놓친 이벤트 대비로 2분마다 새로고침
+const POLL_MS = 30_000;
+let pollTick = 0;
 setInterval(() => {
-  const page = location.hash.slice(1) || 'home';
-  if (document.hidden || busy || dialog.open || page === 'search' || load.status !== 'ready') return;
-  loadAppointments({ quiet: true });
-}, REFRESH_MS);
+  pollTick += 1;
+  if (live === 'live' && pollTick % 4 !== 0) return;
+  if (canRefreshNow()) loadAppointments({ quiet: true });
+  else pendingRefresh = true;
+}, POLL_MS);
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden) flushPendingRefresh(); });
+dialog.addEventListener('close', flushPendingRefresh);
+
+// ---------- 지연·임박 알림 ----------
+// 이전 대기 정보와 비교해 새로 생긴 알림만 띄운다. 알림 설정에서 끈 종류는 띄우지 않는다.
+function announce(previous, items) {
+  const before = new Map(Object.entries(lastEstimates));
+  for (const item of previous) before.set(item.id, item.estimate);
+  const fresh = [];
+  for (const item of items) {
+    if (item.status !== 'active' || item.date !== today()) continue;
+    for (const alert of detectAlerts(before.get(item.id), item.estimate)) {
+      if (settings[alert.kind]) fresh.push({ ...alert, at: nowTime(), hospitalName: item.hospitalName });
+    }
+  }
+  lastEstimates = Object.fromEntries(items.filter(item => item.estimate).map(item => [item.id, item.estimate]));
+  if (fresh.length) {
+    alertLog = [...fresh.reverse(), ...alertLog].slice(0, 5);
+    notify(`${alertLog[0].title} · ${alertLog[0].text}`, 6000);
+  }
+  try { sessionStorage.setItem(alertKey, JSON.stringify({ date: today(), log: alertLog, last: lastEstimates })); } catch { /* 무시 */ }
+}
 
 async function loadSlots(force = false) {
   const { doctorId, date } = draft;
@@ -134,7 +242,7 @@ function details(item) {
   const hospital = hospitalOf(item.hospitalId);
   const name = item.hospitalName ?? hospital?.name;
   const doctor = item.doctor || doctorName(hospital, item.doctorId);
-  return `<dl><dt>병원명</dt><dd>${escapeHtml(name)}</dd><dt>진료일</dt><dd>${formatDate(item.date)}</dd><dt>진료시간</dt><dd>${item.time || '시간을 선택해 주세요'}</dd><dt>담당의</dt><dd>${escapeHtml(doctor)}</dd></dl>`;
+  return `<dl><dt>병원명</dt><dd>${escapeHtml(name)}</dd><dt>진료일</dt><dd>${formatDate(item.date)}</dd><dt>진료시간</dt><dd>${item.time || '시간을 선택해 주세요'}</dd><dt>담당의</dt><dd>${escapeHtml(doctor)}</dd>${item.visitType ? `<dt>진료 유형</dt><dd>${visitTypeLabel(item.visitType)}</dd>` : ''}</dl>`;
 }
 
 function empty(text) {
@@ -168,9 +276,16 @@ function queueNote(item) {
   return '';
 }
 
+// 오늘 예약 카드에 실시간 연결 상태를 표시한다.
+function liveNote(item) {
+  if (item.status !== 'active' || item.date !== today()) return '';
+  const text = { live: '실시간 반영 중', connecting: '실시간 연결 중…', polling: '30초마다 자동 새로고침' }[live];
+  return text ? `<p class="live-status ${live}" role="status"><span aria-hidden="true">●</span> ${text}</p>` : '';
+}
+
 function appointmentCard(item) {
   const { start } = estimateText(item);
-  return `<section class="card featured"><h2>${escapeHtml(item.hospitalName)}</h2><p>${escapeHtml(item.doctor)} 의사 · ${escapeHtml(item.department)}</p><span class="badge">${isCheckedIn(item) ? '진료 대기' : '예약 확정'}</span><div class="metrics"><div>예약 시각<strong>${item.time}</strong></div><div>예상 진료<strong>${start}</strong></div></div>${item.estimate?.delay ? `<p><b>예약보다 ${item.estimate.delay}분 지연 예상</b></p>` : ''}${queueNote(item)}<p class="muted">예상 시각은 진료 상황에 따라 달라질 수 있습니다.</p><div class="actions">${button('진료 예정 보기', 'view', item.id, true)}${isCheckedIn(item) ? '' : button('예약 변경 · 취소', 'view', item.id)}</div></section>`;
+  return `<section class="card featured"><h2>${escapeHtml(item.hospitalName)}</h2><p>${escapeHtml(item.doctor)} 의사 · ${escapeHtml(item.department)}${item.visitType ? ` · ${visitTypeLabel(item.visitType)}` : ''}</p><span class="badge">${isCheckedIn(item) ? '진료 대기' : '예약 확정'}</span><div class="metrics"><div>예약 시각<strong>${item.time}</strong></div><div>예상 진료<strong>${start}</strong></div></div>${item.estimate?.delay ? `<p><b>예약보다 ${item.estimate.delay}분 지연 예상</b></p>` : ''}${queueNote(item)}${liveNote(item)}<p class="muted">예상 시각은 진료 상황에 따라 달라질 수 있습니다.</p><div class="actions">${button('진료 예정 보기', 'view', item.id, true)}${isCheckedIn(item) ? '' : button('예약 변경 · 취소', 'view', item.id)}</div></section>`;
 }
 
 // 홈의 '최근 알림' (알림 설정의 진료 시각 변경·진료 임박 스위치를 따른다)
@@ -179,7 +294,7 @@ function homeAlert(item) {
   if (!estimate) return '<p class="muted">새로운 알림이 없습니다.</p>';
   const row = (title, text) => `<div class="row"><b>${title}</b><span>${text}</span></div>`;
   if (estimate.called && settings.soon) return row('진료실 호출', '진료실 앞으로 와 주세요.');
-  if (estimate.ahead === 0 && settings.soon) return row('진료 임박', `곧 진료 순서입니다. 예상 진료 시각은 ${estimate.start}입니다.`);
+  if (isImminent(estimate) && settings.soon) return row('진료 임박', `내 앞 ${estimate.ahead}명 · 예상 진료 시각은 ${estimate.start}입니다.`);
   if (estimate.delayed && settings.delay) return row('진료 지연 안내', `예약보다 ${estimate.delay}분 늦은 ${estimate.start}에 진료할 예정입니다.`);
   return row('진료 예정 시각 안내', `예상 진료 시각은 ${estimate.start}입니다.`);
 }
@@ -192,7 +307,8 @@ function home() {
   if (load.status === 'error') return dateLine + errorCard(load.error);
   const item = upcoming().find(value => value.date === today());
   const next = upcoming().find(value => value.date > today());
-  const alert = homeAlert(item);
+  const log = alertLog.map(entry => `<div class="row alert-row"><b>${entry.title}</b><span>${escapeHtml(entry.text)}</span><small class="muted">${entry.at}</small></div>`).join('');
+  const alert = log || homeAlert(item);
   const nextRow = next
     ? `<div class="row"><b>${formatDate(next.date)} ${next.time}</b><span>${escapeHtml(next.hospitalName)} · ${escapeHtml(next.doctor)}</span>${button('상세 보기', 'view', next.id)}</div>`
     : '<p class="muted">예정된 예약이 없습니다.</p>';
@@ -219,7 +335,7 @@ function search() {
   if (!hospital) return title + '<section class="card empty"><p>예약할 수 있는 의사가 없습니다.</p></section>';
   const results = searchHospitals(hospitals, query);
   const dates = Array.from({ length: 5 }, (_, index) => shiftDate(today(), index));
-  return `${title}<div class="columns"><section class="card"><h2>병원 검색</h2><form id="search-form" class="search-form"><input id="query" aria-label="병원명, 지역, 진료과 또는 의사 이름" placeholder="병원명, 지역, 진료과 또는 의사 이름"><button class="primary">검색</button></form><p>검색 결과 ${results.length}개</p><div class="results">${results.map(item => `<button class="hospital ${item.id === draft.hospitalId ? 'selected' : ''}" data-action="hospital" data-id="${escapeHtml(item.id)}" aria-pressed="${item.id === draft.hospitalId}"><b>${escapeHtml(item.name)}</b><span>${escapeHtml(item.area)} · 의사 ${item.doctors.length}명</span><i aria-hidden="true">›</i></button>`).join('') || '<p class="empty">검색 결과가 없습니다. 다른 병원명, 지역, 진료과를 입력해 주세요.</p>'}</div></section><section class="card"><h2>${escapeHtml(hospital.name)} ${editingId ? '예약 변경' : '예약'}</h2><p class="muted">${escapeHtml(hospital.area)}</p><label class="field">담당의 선택<select id="doctor">${hospital.doctors.map(doctor => `<option value="${escapeHtml(doctor.id)}" ${doctor.id === draft.doctorId ? 'selected' : ''}>${escapeHtml(doctor.name)} (${escapeHtml(doctor.department)})</option>`).join('')}</select></label><label class="field">날짜 선택<input type="date" id="date" min="${today()}" value="${draft.date}"></label><div class="choices">${dates.map(date => `<button data-action="date" data-id="${date}" class="${draft.date === date ? 'primary' : ''}" aria-pressed="${draft.date === date}">${formatDate(date)}</button>`).join('')}</div><h3>시간 선택</h3>${timeChoices()}<h3>선택한 예약 정보</h3>${details({ ...draft, hospitalName: hospital.name })}${button('예약 내용 확인', 'review', '', true, slots.status !== 'ready')}${editingId ? button('변경 그만하기', 'stop-edit') : ''}</section></div>`;
+  return `${title}<div class="columns"><section class="card"><h2>병원 검색</h2><form id="search-form" class="search-form"><input id="query" aria-label="병원명, 지역, 진료과 또는 의사 이름" placeholder="병원명, 지역, 진료과 또는 의사 이름"><button class="primary">검색</button></form><p>검색 결과 ${results.length}개</p><div class="results">${results.map(item => `<button class="hospital ${item.id === draft.hospitalId ? 'selected' : ''}" data-action="hospital" data-id="${escapeHtml(item.id)}" aria-pressed="${item.id === draft.hospitalId}"><b>${escapeHtml(item.name)}</b><span>${escapeHtml(item.area)} · 의사 ${item.doctors.length}명</span><i aria-hidden="true">›</i></button>`).join('') || '<p class="empty">검색 결과가 없습니다. 다른 병원명, 지역, 진료과를 입력해 주세요.</p>'}</div></section><section class="card"><h2>${escapeHtml(hospital.name)} ${editingId ? '예약 변경' : '예약'}</h2><p class="muted">${escapeHtml(hospital.area)}</p><fieldset><legend>진료 유형</legend>${Object.entries(VISIT_TYPES).map(([value, label]) => `<label class="radio"><input type="radio" name="visitType" value="${value}" ${draft.visitType === value ? 'checked' : ''}> ${label}</label>`).join('')}</fieldset><label class="field">담당의 선택<select id="doctor">${hospital.doctors.map(doctor => `<option value="${escapeHtml(doctor.id)}" ${doctor.id === draft.doctorId ? 'selected' : ''}>${escapeHtml(doctor.name)} (${escapeHtml(doctor.department)})</option>`).join('')}</select></label><label class="field">날짜 선택<input type="date" id="date" min="${today()}" value="${draft.date}"></label><div class="choices">${dates.map(date => `<button data-action="date" data-id="${date}" class="${draft.date === date ? 'primary' : ''}" aria-pressed="${draft.date === date}">${formatDate(date)}</button>`).join('')}</div><h3>시간 선택</h3>${timeChoices()}<h3>선택한 예약 정보</h3>${details({ ...draft, hospitalName: hospital.name })}${button('예약 내용 확인', 'review', '', true, slots.status !== 'ready')}${editingId ? button('변경 그만하기', 'stop-edit') : ''}</section></div>`;
 }
 
 function statusBadge(item) {
@@ -236,12 +352,12 @@ function appointmentSection(item) {
   const { start, delay } = estimateText(item);
   const locked = isCheckedIn(item);
   const actions = locked ? '' : `<div class="actions">${item.hospitalId ? button('예약 변경', 'edit', item.id, true, busy) : ''}${button('예약 취소', 'cancel', item.id, false, busy)}</div>`;
-  return `<section class="card ${tab === 'today' ? 'featured' : ''}"><h2>${formatDate(item.date)} · ${escapeHtml(item.hospitalName)}</h2><div class="metrics appointment-metrics"><div>예상 진료 시각<strong class="large">${start}</strong></div><div>예약 시간<strong>${item.time}</strong></div><div>예상 지연<strong>${delay}</strong></div></div>${queueNote(item)}<div class="columns"><section><h3>예상 시각 안내</h3><p>진료 상황에 따라 예상 시각이 달라질 수 있습니다.</p></section><section><h3>예약 정보</h3>${details(item)}${actions}</section></div></section>`;
+  return `<section class="card ${tab === 'today' ? 'featured' : ''}"><h2>${formatDate(item.date)} · ${escapeHtml(item.hospitalName)}</h2><div class="metrics appointment-metrics"><div>예상 진료 시각<strong class="large">${start}</strong></div><div>예약 시간<strong>${item.time}</strong></div><div>예상 지연<strong>${delay}</strong></div></div>${queueNote(item)}${liveNote(item)}<div class="columns"><section><h3>예상 시각 안내</h3><p>진료 상황에 따라 예상 시각이 달라질 수 있습니다.</p></section><section><h3>예약 정보</h3>${details(item)}${actions}</section></div></section>`;
 }
 
 function myAppointments() {
   const tabs = `<div class="page-head"><h1>내 예약 · 진료 예정</h1>${button('새로고침', 'retry', '', false, load.status === 'loading')}</div><div class="tabs" role="group" aria-label="예약 분류">${[['today', '오늘의 진료'], ['next', '예정된 예약'], ['past', '지난 진료 · 취소']].map(([id, label]) => `<button data-action="tab" data-id="${id}" class="${tab === id ? 'primary' : ''}" aria-pressed="${tab === id}">${label}</button>`).join('')}</div>`;
-  const settingsCard = `<section class="card"><h2>알림 설정</h2><p class="muted">이 화면의 최근 알림에 표시할 항목을 선택하세요.</p>${[['delay', '진료 시각 변경'], ['soon', '진료 임박']].map(([id, label]) => `<label class="row">${label}<input type="checkbox" role="switch" data-setting="${id}" ${settings[id] ? 'checked' : ''}></label>`).join('')}</section>`;
+  const settingsCard = `<section class="card"><h2>알림 설정</h2><p class="muted">진료 시각이 늦어지거나(진료 시각 변경) 내 앞 대기 인원이 2명 이하가 되면(진료 임박) 화면에 알림을 띄웁니다.</p>${[['delay', '진료 시각 변경'], ['soon', '진료 임박']].map(([id, label]) => `<label class="row">${label}<input type="checkbox" role="switch" data-setting="${id}" ${settings[id] ? 'checked' : ''}></label>`).join('')}</section>`;
   if (load.status === 'loading') return tabs + loadingCard() + settingsCard;
   if (load.status === 'error') return tabs + errorCard(load.error) + settingsCard;
   const list = appointments.filter(item => tab === 'past'
@@ -345,7 +461,8 @@ document.addEventListener('change', event => {
   const target = event.target;
   if (target.dataset.setting) { settings[target.dataset.setting] = target.checked; saveSettings(); return; }
   if (target.id === 'date') { draft.date = target.value || today(); draft.time = ''; render(); }
-  if (target.id === 'doctor') { draft.doctorId = target.value; draft.time = ''; render(); }
+  if (target.id === 'doctor') { draft.doctorId = target.value; draft.time = ''; draft.visitType = suggestVisitType(appointments, draft.doctorId); render(); }
+  if (target.name === 'visitType') { draft.visitType = target.value; render(); }
 });
 
 document.addEventListener('click', event => {
@@ -360,6 +477,7 @@ document.addEventListener('click', event => {
       draft.hospitalId = id;
       draft.doctorId = hospital.doctors[0].id;
       draft.time = '';
+      draft.visitType = suggestVisitType(appointments, draft.doctorId);
       break;
     }
     case 'date': draft.date = id; draft.time = ''; break;
@@ -371,7 +489,7 @@ document.addEventListener('click', event => {
     case 'edit':
       if (!item?.hospitalId) return;
       editingId = id;
-      draft = { hospitalId: item.hospitalId, doctorId: item.doctorId, date: item.date < today() ? today() : item.date, time: item.time };
+      draft = { hospitalId: item.hospitalId, doctorId: item.doctorId, date: item.date < today() ? today() : item.date, time: item.time, visitType: item.visitType ?? suggestVisitType(appointments, item.doctorId) };
       if (location.hash === '#search') render(true); else location.hash = 'search';
       return;
     case 'stop-edit': editingId = null; draft.time = ''; syncDraft(); break;
@@ -390,5 +508,5 @@ document.addEventListener('click', event => {
   render();
 });
 
-window.addEventListener('hashchange', () => render(true));
+window.addEventListener('hashchange', () => { render(true); flushPendingRefresh(); });
 loadAppointments();
