@@ -7,10 +7,14 @@
 
 ## 주요 기능
 
-- EWMA(지수 가중 이동 평균)로 의사별 진료 소요 시간을 보정한 예상 대기 시간
+- EWMA(지수 가중 이동 평균)로 의사별 진료 소요 시간을 보정한 예상 대기 시간 (초진·재진 구분, 설정한 최근 N건 진료로 계산)
 - 실제 진료 진행 상태와 환자별 지연을 반영한 대기 시간 재계산
 - 예약·체크인·호출·부재·복귀 대기열 관리
-- 의사별 알고리즘 설정(초진·재진 기본시간, 준비시간, EWMA 비율, 지연 알림 기준)
+- 체크인은 예약 30분 전부터 가능 (일찍 온 환자가 앞 순번을 받아 정시 환자의 대기가 늘어나는 것을 막음)
+- 부재 환자는 순서만 유지하고 뒤 환자의 예상 시각을 밀지 않음
+- 지난날 대기·부재·진료 중으로 남은 대기표는 서버가 자동 정리 (EWMA 계산에서 제외)
+- 의사별 알고리즘 설정(초진·재진 기본시간, 준비시간, EWMA 비율, 반영 진료 수, 지연 알림 기준·재알림 간격, 순서 임박 인원)
+- 지연 알림 단계와 순서 임박 알림을 서버에서 계산해 환자 화면에 표시
 - SSE로 대기열 변경 실시간 전송
 - 환자용 화면: 의사 목록 기반 병원 검색·예약·변경·취소, 본인 대기 순번·예상 진료 시각·호출 안내 (30초마다 자동 갱신)
 
@@ -31,9 +35,10 @@ prisma/         스키마와 migration
 tests/          백엔드 단위·통합 테스트 (Vitest)
 frontend/       환자용 화면 (frontend/README.md 참고)
 frontend/hospital/  병원용 화면: 대기열 대시보드, 예약 관리, 예측 알고리즘 설정 (frontend/hospital/README.md 참고)
-docs/           API 명세(api.md), 테이블 정의(entities.md)
+docs/           API 명세(api.md), 테이블 정의(entities.md), 실데이터 예측 성능 평가(realDataEvaluation.md)
 dump.sql        개발용 샘플 데이터 (데이터 전용)
-scripts/        시연용 오늘 데이터 생성 스크립트 (npm run db:demo)
+scripts/        시연 데이터 생성(demoSeed), 정확도 시뮬레이션(simulateAccuracy), 실데이터 평가(realDataReplay), 실데이터 dump 생성(realDataDump)
+data/hangu/     공개 실제 외래 진료 데이터와 출처·라이선스(SOURCE.md)
 ~~~
 
 ## 실행 방법
@@ -57,6 +62,8 @@ docker exec -i mediqueue-db sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB' < dum
 ~~~
 
 `dump.sql`은 스키마 없이 데이터만 담고 있으므로 migration을 적용한 빈 DB에 한 번만 복원한다.
+
+`dump.sql`의 31번 의사(실데이터 의사, 한방 외래)와 환자 36~198번은 공개된 실제 외래 진료 기록에서 가져온 진료 완료 189건이다. 출처·라이선스와 바꾼 값은 `data/hangu/SOURCE.md`, 다시 만드는 방법은 `scripts/realDataDump.ts`에 있다. 31번 의사의 예측 진료시간(EWMA)은 이 기록으로 계산된 값이다.
 
 `dump.sql`의 예약은 10월 데이터라 오늘 대기열이 비어 있다. 시연 전에는 아래 명령으로 오늘(한국 시간) 기준 데이터를 만든다.
 
@@ -116,6 +123,25 @@ npm run test:patient   # 환자용 화면 테스트
 npx playwright install --only-shell chromium webkit
 npm run test:browser
 ~~~
+
+### 5. 예측 정확도 시뮬레이션
+
+DB 없이 실제 예측 모듈(`src/services/calculator.ts`)로 가상의 진료일을 돌려, 단순 평균(앞 사람 수 × 10분)·고정 진료시간·EWMA 방식의 예상 시작 시각 오차를 비교한다. 데이터 모델과 가정은 `scripts/simulateAccuracy.ts` 상단 주석에 있다.
+
+~~~sh
+npm run sim:accuracy                          # 기본: 시드 7, 의사 3명 × 60일, α=0.3
+npm run sim:accuracy -- --seed 1 --days 30    # 시드·기간 변경
+~~~
+
+### 6. 실제 진료 데이터로 예측 성능 평가
+
+공개된 실제 외래 진료 기록 6,637건(Feng et al. 2023, CC BY-NC-SA 4.0, `data/hangu/SOURCE.md`)을 진료 순서대로 재생하며, 서비스와 같은 예측 모듈로 대기 환자의 시작 시각을 예측해 실제 시각과 비교한다. 고정 슬롯·누적 평균·직전 값 같은 기준선과 비교한 결과는 [실데이터 평가 결과](docs/realDataEvaluation.md)에 있다.
+
+~~~sh
+npm run eval:realdata
+~~~
+
+데이터는 비영리 학습 목적으로만 사용한다.
 
 ## 스키마 변경
 

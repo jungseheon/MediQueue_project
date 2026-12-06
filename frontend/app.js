@@ -259,6 +259,7 @@ function errorCard(message, action = 'retry') {
 
 function estimateText(item) {
   if (item.estimate) return { start: item.estimate.start, delay: `${item.estimate.delay}분` };
+  if (item.queueStatus === 'in_progress') return { start: '진료 중', delay: '—' };
   return { start: isCheckedIn(item) ? '계산 중' : '체크인 후', delay: '—' };
 }
 
@@ -285,7 +286,7 @@ function liveNote(item) {
 
 function appointmentCard(item) {
   const { start } = estimateText(item);
-  return `<section class="card featured"><h2>${escapeHtml(item.hospitalName)}</h2><p>${escapeHtml(item.doctor)} 의사 · ${escapeHtml(item.department)}${item.visitType ? ` · ${visitTypeLabel(item.visitType)}` : ''}</p><span class="badge">${isCheckedIn(item) ? '진료 대기' : '예약 확정'}</span><div class="metrics"><div>예약 시각<strong>${item.time}</strong></div><div>예상 진료<strong>${start}</strong></div></div>${item.estimate?.delay ? `<p><b>예약보다 ${item.estimate.delay}분 지연 예상</b></p>` : ''}${queueNote(item)}${liveNote(item)}<p class="muted">예상 시각은 진료 상황에 따라 달라질 수 있습니다.</p><div class="actions">${button('진료 예정 보기', 'view', item.id, true)}${isCheckedIn(item) ? '' : button('예약 변경 · 취소', 'view', item.id)}</div></section>`;
+  return `<section class="card featured"><h2>${escapeHtml(item.hospitalName)}</h2><p>${escapeHtml(item.doctor)} 의사 · ${escapeHtml(item.department)}${item.visitType ? ` · ${visitTypeLabel(item.visitType)}` : ''}</p><span class="badge">${item.queueStatus === 'in_progress' ? '진료 중' : isCheckedIn(item) ? '진료 대기' : '예약 확정'}</span><div class="metrics"><div>예약 시각<strong>${item.time}</strong></div><div>예상 진료<strong>${start}</strong></div></div>${item.estimate?.delay ? `<p><b>예약보다 ${item.estimate.delay}분 지연 예상</b></p>` : ''}${queueNote(item)}<p class="muted">예상 시각은 진료 상황에 따라 달라질 수 있습니다.</p><div class="actions">${button('진료 예정 보기', 'view', item.id, true)}${isCheckedIn(item) ? '' : button('예약 변경 · 취소', 'view', item.id)}</div></section>`;
 }
 
 // 홈의 '최근 알림' (알림 설정의 진료 시각 변경·진료 임박 스위치를 따른다)
@@ -294,8 +295,8 @@ function homeAlert(item) {
   if (!estimate) return '<p class="muted">새로운 알림이 없습니다.</p>';
   const row = (title, text) => `<div class="row"><b>${title}</b><span>${text}</span></div>`;
   if (estimate.called && settings.soon) return row('진료실 호출', '진료실 앞으로 와 주세요.');
-  if (isImminent(estimate) && settings.soon) return row('진료 임박', `내 앞 ${estimate.ahead}명 · 예상 진료 시각은 ${estimate.start}입니다.`);
-  if (estimate.delayed && settings.delay) return row('진료 지연 안내', `예약보다 ${estimate.delay}분 늦은 ${estimate.start}에 진료할 예정입니다.`);
+  if (estimate.imminent && settings.soon) return row('진료 임박', `내 앞 ${estimate.ahead}명 · 곧 진료 순서입니다. 예상 진료 시각은 ${estimate.start}입니다.`);
+  if (estimate.delayed && settings.delay) return row(estimate.alertLevel > 1 ? '진료 추가 지연 안내' : '진료 지연 안내', `예약보다 ${estimate.delay}분 늦은 ${estimate.start}에 진료할 예정입니다.`);
   return row('진료 예정 시각 안내', `예상 진료 시각은 ${estimate.start}입니다.`);
 }
 
@@ -357,7 +358,7 @@ function appointmentSection(item) {
 
 function myAppointments() {
   const tabs = `<div class="page-head"><h1>내 예약 · 진료 예정</h1>${button('새로고침', 'retry', '', false, load.status === 'loading')}</div><div class="tabs" role="group" aria-label="예약 분류">${[['today', '오늘의 진료'], ['next', '예정된 예약'], ['past', '지난 진료 · 취소']].map(([id, label]) => `<button data-action="tab" data-id="${id}" class="${tab === id ? 'primary' : ''}" aria-pressed="${tab === id}">${label}</button>`).join('')}</div>`;
-  const settingsCard = `<section class="card"><h2>알림 설정</h2><p class="muted">진료 시각이 늦어지거나(진료 시각 변경) 내 앞 대기 인원이 2명 이하가 되면(진료 임박) 화면에 알림을 띄웁니다.</p>${[['delay', '진료 시각 변경'], ['soon', '진료 임박']].map(([id, label]) => `<label class="row">${label}<input type="checkbox" role="switch" data-setting="${id}" ${settings[id] ? 'checked' : ''}></label>`).join('')}</section>`;
+  const settingsCard = `<section class="card"><h2>알림 설정</h2><p class="muted">진료 시각이 늦어지거나(진료 시각 변경) 내 순서가 가까워지면(진료 임박) 화면에 알림을 띄웁니다. 기준은 병원 설정을 따릅니다.</p>${[['delay', '진료 시각 변경'], ['soon', '진료 임박']].map(([id, label]) => `<label class="row">${label}<input type="checkbox" role="switch" data-setting="${id}" ${settings[id] ? 'checked' : ''}></label>`).join('')}</section>`;
   if (load.status === 'loading') return tabs + loadingCard() + settingsCard;
   if (load.status === 'error') return tabs + errorCard(load.error) + settingsCard;
   const list = appointments.filter(item => tab === 'past'

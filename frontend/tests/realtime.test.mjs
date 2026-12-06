@@ -19,17 +19,29 @@ test('호출: 호출되면 임박 대신 호출 알림 한 번', () => {
   assert.deepEqual(detectAlerts(estimate({ ahead: 0, called: true }), estimate({ ahead: 0, called: true })), []);
 });
 
-test('지연: 처음 지연되거나 5분 이상 더 늦어질 때 알림', () => {
-  const first = detectAlerts(estimate(), estimate({ delayed: true, delay: 12, start: '14:22' }));
+test('지연: 서버 알림 단계(alertLevel)가 올라갈 때만 알림', () => {
+  const first = detectAlerts(estimate(), estimate({ delayed: true, delay: 12, start: '14:22', alertLevel: 1 }));
   assert.deepEqual(kinds(first), ['delay:진료 시각 변경']);
   assert.match(first[0].text, /12분 늦은 14:22/);
-  assert.deepEqual(detectAlerts(estimate({ delayed: true, delay: 12 }), estimate({ delayed: true, delay: 15 })), []);
-  assert.equal(detectAlerts(estimate({ delayed: true, delay: 12 }), estimate({ delayed: true, delay: 17 })).length, 1);
+  assert.deepEqual(detectAlerts(estimate({ delayed: true, delay: 12, alertLevel: 1 }), estimate({ delayed: true, delay: 15, alertLevel: 1 })), []); // 같은 단계
+  assert.deepEqual(kinds(detectAlerts(estimate({ delayed: true, delay: 12, alertLevel: 1 }), estimate({ delayed: true, delay: 17, alertLevel: 2 }))), ['delay:진료 추가 지연']);
   assert.deepEqual(detectAlerts(estimate(), null), []); // 대기 정보가 없어지면(진료 시작) 알림 없음
 });
 
+test('지연: 서버에 alertLevel이 없으면 5분 단위로 대신 계산', () => {
+  assert.equal(detectAlerts(estimate(), estimate({ delayed: true, delay: 12 })).length, 1);
+  assert.deepEqual(detectAlerts(estimate({ delayed: true, delay: 11 }), estimate({ delayed: true, delay: 13 })), []);
+  assert.equal(detectAlerts(estimate({ delayed: true, delay: 13 }), estimate({ delayed: true, delay: 15 })).length, 1);
+});
+
+test('임박: 서버 isImminent가 있으면 그 값을 따름 (병원 설정 기준)', () => {
+  assert.ok(isImminent(estimate({ ahead: 4, imminent: true })));
+  assert.ok(!isImminent(estimate({ ahead: 1, imminent: false })));
+  assert.deepEqual(detectAlerts(estimate({ ahead: 5, imminent: false }), estimate({ ahead: 4, imminent: true })).map(a => a.title), ['진료 임박']);
+});
+
 test('지연과 임박이 동시에 생기면 둘 다', () => {
-  assert.deepEqual(kinds(detectAlerts(estimate({ ahead: 3 }), estimate({ ahead: 2, delayed: true, delay: 10 }))), ['soon:진료 임박', 'delay:진료 시각 변경']);
+  assert.deepEqual(kinds(detectAlerts(estimate({ ahead: 3 }), estimate({ ahead: 2, delayed: true, delay: 10, alertLevel: 1 }))), ['soon:진료 임박', 'delay:진료 시각 변경']);
 });
 
 const apiAppointment = (overrides = {}) => ({

@@ -127,6 +127,8 @@ export function estimateFromWait(waiting) {
     ahead: waiting.peopleAhead,
     called: waiting.isCalled === true,
     delayed: waiting.isDelayed === true,
+    alertLevel: waiting.alertLevel ?? 0, // 2 이상이면 재알림 간격만큼 더 늦어진 것
+    imminent: waiting.isImminent === true, // 병원 설정의 '순서 임박 알림(N명 전)' 기준
   };
 }
 
@@ -159,13 +161,23 @@ export function validate(draft, { doctorBooked = [], mine = [], hospitals = [], 
 }
 
 // ---------- 지연·임박 알림 ----------
-// 임박 기준: 내 앞 대기 인원이 이 수 이하 (병원 알고리즘 설정 imminentCount 기본값과 같음)
-// TODO: 대기 정보 API가 병원 설정값(isImminent)을 내려주면 그 값으로 교체
+// 임박 여부(isImminent)와 지연 알림 단계(alertLevel)는 서버가 병원 설정
+// (imminentCount, delayThreshold, reNotifyThreshold)으로 계산해 내려준다.
+// 아래 값은 서버 응답에 해당 필드가 없을 때만 쓰는 대비값이다.
 export const IMMINENT_AHEAD = 2;
-// 이미 지연 알림을 보낸 뒤에는 이만큼 더 늦어질 때만 다시 알린다.
 export const DELAY_STEP = 5;
 
-export const isImminent = estimate => !!estimate && estimate.ahead <= IMMINENT_AHEAD;
+export const isImminent = estimate => {
+  if (!estimate) return false;
+  return typeof estimate.imminent === 'boolean' ? estimate.imminent : estimate.ahead <= IMMINENT_AHEAD;
+};
+
+// 지연 알림 단계: 서버 alertLevel(1 = 첫 지연, 이후 재알림 간격마다 +1)을 쓰고, 없으면 DELAY_STEP분 단위로 계산
+const delayLevel = estimate => {
+  if (!estimate?.delayed) return 0;
+  if (Number.isInteger(estimate.alertLevel) && estimate.alertLevel > 0) return estimate.alertLevel;
+  return 1 + Math.floor((estimate.delay ?? 0) / DELAY_STEP);
+};
 
 // 이전·현재 예상 정보를 비교해 새로 생긴 알림만 돌려준다.
 // 첫 조회(previous 없음)에서도 이미 해당하는 상태면 알린다.
@@ -179,8 +191,9 @@ export function detectAlerts(previous, current) {
     const ahead = current.ahead === 0 ? '다음 순서입니다' : `내 앞에 ${current.ahead}명 남았습니다`;
     alerts.push({ kind: 'soon', title: '진료 임박', text: `${ahead}. 진료실 근처에서 기다려 주세요.` });
   }
-  if (current.delayed && (!previous?.delayed || current.delay - previous.delay >= DELAY_STEP)) {
-    alerts.push({ kind: 'delay', title: '진료 시각 변경', text: `예약보다 ${current.delay}분 늦은 ${current.start}에 진료할 예정입니다.` });
+  const level = delayLevel(current);
+  if (level > delayLevel(previous)) {
+    alerts.push({ kind: 'delay', title: level > 1 && previous?.delayed ? '진료 추가 지연' : '진료 시각 변경', text: `예약보다 ${current.delay}분 늦은 ${current.start}에 진료할 예정입니다.` });
   }
   return alerts;
 }

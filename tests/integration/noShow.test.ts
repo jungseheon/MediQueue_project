@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterAll } from "vitest";
 import { prisma } from "../../src/prisma";
-import { processNoShows } from "../../src/services/noShowProcessor";
+import { closeStaleEntries, processNoShows } from "../../src/services/noShowProcessor";
 import {
   truncateAll,
   createDoctor,
@@ -129,5 +129,35 @@ describe("processNoShows", () => {
 
     const count = await processNoShows(new Date());
     expect(count).toBe(0); // 변경된 행 없음
+  });
+});
+
+describe("closeStaleEntries (지난날 미정리 대기표 정리)", () => {
+  it("어제 대기·부재 환자는 접수·예약 취소, 어제 진료 중 환자는 완료(종료 시각 없음), 오늘 것은 그대로", async () => {
+    const doctor = await createDoctor();
+    const yesterday = new Date(Date.now() - 86_400_000);
+    const make = async (name: string, status: "CHECKED_IN" | "DISAPPEARED" | "IN_PROGRESS", day: Date) => {
+      const appt = await createAppointment(doctor.id, (await createPatient(name)).id, day);
+      const entry = await createQueueEntry(appt.id, 1, status, { checkedInAt: day });
+      if (status === "IN_PROGRESS") await prisma.queueEntry.update({ where: { id: entry.id }, data: { startedAt: day } });
+      return entry;
+    };
+    const waiting = await make("대기", "CHECKED_IN", yesterday);
+    const absent = await make("부재", "DISAPPEARED", yesterday);
+    const inProgress = await make("진료중", "IN_PROGRESS", yesterday);
+    const today = await make("오늘", "CHECKED_IN", new Date());
+
+    expect(await closeStaleEntries()).toBe(3);
+
+    const get = (id: bigint) => prisma.queueEntry.findUniqueOrThrow({ where: { id }, include: { appointment: true } });
+    for (const e of [waiting, absent]) {
+      const row = await get(e.id);
+      expect(row.status).toBe("CANCELLED");
+      expect(row.appointment.status).toBe("CANCELLED");
+    }
+    const done = await get(inProgress.id);
+    expect(done.status).toBe("COMPLETED");
+    expect(done.completedAt).toBeNull();
+    expect((await get(today.id)).status).toBe("CHECKED_IN");
   });
 });

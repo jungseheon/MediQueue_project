@@ -222,7 +222,7 @@ curl -i -X POST http://localhost:3000/api/appointments/1/check-in
   }
 }
 ```
-체크인 요청 전에 노쇼 처리가 실행됩니다. 체크인은 예약 시각 5분 후까지 가능하며, 그 이후에는 해당 예약이 `no_show`로 표시되어 체크인이 거부됩니다. **예약일이 오늘(한국 시간 기준)인 예약만** 체크인할 수 있으며, 다른 날 예약은 `409 Conflict`입니다. 당일 순번은 한국 시간 0시 기준으로 매일 1번부터 다시 시작하며, 같은 의사에게 동시에 체크인해도 순번이 겹치지 않습니다. 체크인에 성공하면 해당 의사의 SSE 구독자에게 `QUEUE_UPDATED` 이벤트를 보냅니다(3.13). 예약이 취소되었거나 이미 체크인·진료 처리되었거나 대기 항목이 취소/노쇼된 경우 `409 Conflict`, 예약을 찾지 못하면 `404 Not Found`입니다.
+체크인 요청 전에 노쇼 처리가 실행됩니다. 체크인은 예약 시각 30분 전부터 5분 후까지 가능하며(30분 전보다 이르면 `409 Conflict`), 그 이후에는 해당 예약이 `no_show`로 표시되어 체크인이 거부됩니다. **예약일이 오늘(한국 시간 기준)인 예약만** 체크인할 수 있으며, 다른 날 예약은 `409 Conflict`입니다. 당일 순번은 한국 시간 0시 기준으로 매일 1번부터 다시 시작하며, 같은 의사에게 동시에 체크인해도 순번이 겹치지 않습니다. 체크인에 성공하면 해당 의사의 SSE 구독자에게 `QUEUE_UPDATED` 이벤트를 보냅니다(3.13). 예약이 취소되었거나 이미 체크인·진료 처리되었거나 대기 항목이 취소/노쇼된 경우 `409 Conflict`, 예약을 찾지 못하면 `404 Not Found`입니다.
 
 
 ### 3.8 의사별 대기열과 예상 대기시간 조회
@@ -260,7 +260,7 @@ curl -i http://localhost:3000/api/doctors/1/queue
 }
 ```
 
-각 대기 항목에는 예약 시각, 초진 여부, 예상 진료 시작 시각, 예상 대기 분, 예약 시각 대비 지연 분이 포함됩니다. 의사별 초진·재진 EWMA가 있으면 사용하고, 없으면 의사별 알고리즘 설정(3.14)의 `firstVisitTime`·`reVisitTime`(설정이 없으면 12분·8분)을 사용합니다. 환자 간 준비시간 `prepTime`과 지연 알림 기준 `delayThreshold`도 설정값을 따릅니다. 진료 중인 환자가 있으면 그 환자의 초진·재진 예상시간이 끝나는 시각부터 대기 환자의 시작 시각을 계산합니다. 의사를 찾지 못하면 `404 Not Found`입니다.
+각 대기 항목에는 예약 시각, 초진 여부, 예상 진료 시작 시각, 예상 대기 분, 예약 시각 대비 지연 분이 포함됩니다. 의사별 초진·재진 EWMA가 있으면 사용하고, 없으면 의사별 알고리즘 설정(3.14)의 `firstVisitTime`·`reVisitTime`(설정이 없으면 12분·8분)을 사용합니다. 환자 간 준비시간 `prepTime`과 지연 알림 기준 `delayThreshold`도 설정값을 따릅니다. 진료 중인 환자가 있으면 그 환자의 초진·재진 예상시간과 준비시간이 끝나는 시각부터 대기 환자의 시작 시각을 계산합니다. 부재(`disappeared`) 환자는 순서상 자리만 유지하고 뒤 환자의 예상 시각을 미루지 않습니다. 각 항목에는 지연 알림 단계 `alertLevel`과 순서 임박 여부 `isImminent`(3.16 참고)도 포함됩니다. 의사를 찾지 못하면 `404 Not Found`입니다.
 
 ### 3.9 대기열 상태 변경 및 진료시간 통계 갱신
 
@@ -280,7 +280,7 @@ JSON 본문에서 `status`를 지정합니다.
 | `completed` | `in_progress` | 같은 항목을 두 번 완료할 수 없음 (EWMA 중복 반영 방지) |
 
 - `in_progress`: 현재 시각을 `startedAt`으로 기록합니다.
-- `completed`: 현재 시각을 `completedAt`에 기록하고, 실제 진료 시간을 이용해 EWMA를 갱신합니다. 갱신 비율은 의사별 설정의 `alpha`(없으면 0.3)이고, 아직 통계가 없으면 설정의 `firstVisitTime`·`reVisitTime`에서 시작합니다. 완료 이전에 같은 의사에게 완료된 진료 기록이 있으면 `재진`, 없으면 `초진` 통계를 갱신합니다. 이후 남은 대기자의 예상 시작·대기·지연 시간을 재계산합니다.
+- `completed`: 현재 시각을 `completedAt`에 기록하고, 설정의 `sampleCount`(기본 10)만큼 최근 같은 유형(초진/재진) 진료시간으로 EWMA를 다시 계산합니다. 갱신 비율은 의사별 설정의 `alpha`(없으면 0.3)이고, 설정의 `firstVisitTime`·`reVisitTime`에서 시작합니다. 다른 날 시작한 진료(완료를 늦게 누른 경우)는 EWMA에 반영하지 않습니다. 완료 이전에 같은 의사에게 완료된 진료 기록이 있으면 `재진`, 없으면 `초진` 통계를 갱신합니다. 이후 남은 대기자의 예상 시작·대기·지연 시간을 재계산합니다.
 - 이미 반영된 변경 이후 예상 시간 계산이 실패하면 `recalculatedQueue`는 `null`이다. 클라이언트는 대기열을 다시 조회할 수 있다.
 
 ```sh
@@ -427,10 +427,10 @@ curl -i http://localhost:3000/api/algorithm-config/1
 | `reVisitTime` | 8 | 0 초과 240 이하 | 재진 EWMA가 없을 때 쓰는 재진 진료시간(분) |
 | `prepTime` | 1 | 0 ~ 60 | 환자 간 준비시간(분) |
 | `alpha` | 0.3 | 0 초과 1 이하 | 진료 완료 시 EWMA 갱신 비율 |
-| `sampleCount` | 10 | 정수 1 ~ 1000 | 반영할 최근 진료 수 (아직 계산에 쓰지 않음) |
+| `sampleCount` | 10 | 정수 1 ~ 1000 | EWMA 계산에 쓰는 최근 진료 수 (초진·재진 각각) |
 | `delayThreshold` | 10 | 정수 0 ~ 240 | 지연 알림 기준(분) |
-| `reNotifyThreshold` | 5 | 정수 1 ~ 240 | 추가 지연 재알림 간격(분) (아직 쓰지 않음) |
-| `imminentCount` | 2 | 정수 0 ~ 100 | 순서 임박 알림 기준(몇 명 전) (아직 쓰지 않음) |
+| `reNotifyThreshold` | 5 | 정수 1 ~ 240 | 추가 지연 재알림 간격(분). 대기 정보의 `alertLevel` 계산에 사용 |
+| `imminentCount` | 2 | 정수 0 ~ 100 | 순서 임박 알림 기준(몇 명 전). 대기 정보의 `isImminent` 계산에 사용 |
 
 ### 3.15 의사별 알고리즘 설정 저장
 
@@ -474,7 +474,9 @@ curl -i http://localhost:3000/api/appointments/1/wait
       "estimatedStartTime": "2026-11-10T01:11:00.000Z",
       "estimatedWaitMinutes": 26,
       "delayMinutes": 41,
-      "isDelayed": true
+      "isDelayed": true,
+      "alertLevel": 7,
+      "isImminent": false
     }
   }
 }
@@ -491,6 +493,8 @@ curl -i http://localhost:3000/api/appointments/1/wait
 | `waiting.estimatedWaitMinutes` | 예상 시작까지 남은 분 |
 | `waiting.delayMinutes` | 예약 시각 대비 예상 지연 분 |
 | `waiting.isDelayed` | 지연이 의사별 `delayThreshold`(기본 10분) 이상인지 여부 |
+| `waiting.alertLevel` | 지연 알림 단계. 0은 알림 없음, 1은 첫 지연 알림, 이후 `reNotifyThreshold`(기본 5분)만큼 더 늦어질 때마다 1씩 증가 |
+| `waiting.isImminent` | 순서 임박 여부. 자리에 있는 앞 대기자가 `imminentCount`(기본 2명) 이하이면 `true` |
 
 예상 시간은 3.8과 같은 방식으로 계산합니다. 예약을 찾지 못하면 `404 Not Found`, 잘못된 ID는 `400 Bad Request`입니다.
 
@@ -580,7 +584,7 @@ curl -i http://localhost:3000/api/doctors/1/service-time-stats
 | 필드 | 설명 |
 |---|---|
 | `ewmaMinutes` | 현재 예상 진료시간(분) |
-| `sampleCount` | EWMA에 반영된 진료 완료 건수 |
+| `sampleCount` | 지금까지 완료된 진료 건수 (EWMA는 이 중 설정의 최근 N건으로 계산) |
 | `updatedAt` | 마지막 갱신 시각, 통계가 없으면 `null` |
 | `isDefault` | 통계가 없어 설정 기본시간을 돌려준 경우 `true` |
 

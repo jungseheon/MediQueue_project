@@ -140,6 +140,8 @@ function statusText(appt) {
   return QUEUE_STATUS_LABEL[st];
 }
 
+const CHECK_IN_OPENS_BEFORE_MS = 30 * 60 * 1000;
+
 // 체크인 전(예약·노쇼) 예약만 변경/취소 가능
 function canEdit(appt) {
   return appt.status !== "cancelled" && (!appt.queueEntry || ["booked", "no_show"].includes(appt.queueEntry.status));
@@ -147,7 +149,13 @@ function canEdit(appt) {
 
 function manageButtons(appt) {
   const canCheckIn = viewStatus(appt) === "booked" && dateKey(appt.scheduledAt) === dateKey(new Date());
-  const checkIn = canCheckIn ? `<button class="btn sm" data-act="check-in" data-id="${appt.id}">도착 접수</button>` : "";
+  // 서버와 같은 기준: 예약 30분 전부터 접수
+  const tooEarly = new Date(appt.scheduledAt) - Date.now() > CHECK_IN_OPENS_BEFORE_MS;
+  const checkIn = !canCheckIn
+    ? ""
+    : tooEarly
+      ? `<button class="btn sm" disabled title="예약 30분 전부터 접수할 수 있습니다">30분 전부터 접수</button>`
+      : `<button class="btn sm" data-act="check-in" data-id="${appt.id}">도착 접수</button>`;
   if (["checked_in", "disappeared"].includes(viewStatus(appt))) {
     return `<button class="btn sm" data-act="cancel-queue" data-id="${appt.id}">접수 취소</button><button class="btn sm" data-act="detail" data-id="${appt.id}">상세</button>`;
   }
