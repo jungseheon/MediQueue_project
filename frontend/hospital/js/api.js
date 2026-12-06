@@ -55,6 +55,14 @@ function isFirstVisit(appt, appointments) {
   );
 }
 
+// 초진·재진 EWMA 표시 (service-time-stats 응답, 완료 표본이 없으면 설정 기본시간이라 "기본"을 붙인다)
+function fmtEwma(stats) {
+  if (!stats) return "—";
+  const one = (s) => (s.isDefault ? "기본 " : "") + s.ewmaMinutes + "분";
+  // 줄바꿈은 " · "에서만 되도록 나머지는 줄바꿈 없는 공백( )
+  return `초진 ${one(stats.firstVisit)} · 재진 ${one(stats.followUp)}`.replace(/기본 /g, "기본 ");
+}
+
 // 진료 시작~완료 시간(분)
 function serviceMinutes(entry) {
   return (new Date(entry.completedAt) - new Date(entry.startedAt)) / 60000;
@@ -95,9 +103,6 @@ function fmtDateLabel(key) {
 function delayText(minutes) {
   return minutes > 0 ? `+${minutes}분` : "정시";
 }
-
-// 지연 알림 기준 (백엔드 알고리즘 설정 delayThreshold의 기본값 10분)
-const DELAY_ALERT_MINUTES = 10;
 
 // 대기열 상태
 const QUEUE_STATUS_LABEL = {

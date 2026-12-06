@@ -40,6 +40,15 @@ export function searchHospitals(hospitals, query) {
 
 export const times = ['13:30', '14:00', '14:30', '15:00', '15:30'];
 
+// 진료 유형 (예약 API의 visitType 값 → 화면 이름)
+export const VISIT_TYPES = { first_visit: '초진', follow_up: '재진' };
+export const visitTypeLabel = value => VISIT_TYPES[value] ?? '';
+
+// 이 의사에게 진료를 마친 적이 있으면 재진, 아니면 초진을 기본값으로 제안한다.
+export function suggestVisitType(mine, doctorId) {
+  return mine.some(item => item.doctorId === doctorId && item.status === 'completed') ? 'follow_up' : 'first_visit';
+}
+
 export function today(now = new Date()) {
   return now.toLocaleDateString('sv-SE', { timeZone: TZ });
 }
@@ -103,6 +112,7 @@ export function fromApi(appointment, hospitals = []) {
     status,
     queueStatus,
     queuePosition: appointment.queueEntry?.queuePosition ?? null,
+    visitType: VISIT_TYPES[appointment.visitType] ? appointment.visitType : null, // 백엔드에 필드가 없으면 null
     estimate: null, // 체크인 후 대기 정보 API로 채움
   };
 }
@@ -148,4 +158,50 @@ export function validate(draft, { doctorBooked = [], mine = [], hospitals = [], 
   if (!available(draft, doctorBooked, editingId, now, bookingTimes).includes(draft.time)) return '예약 가능한 시간을 선택해 주세요.';
   if (mine.some(item => item.id !== editingId && item.status === 'active' && item.date === draft.date && item.time === draft.time)) return '같은 시간에 다른 예약이 있습니다.';
   return '';
+}
+
+// ---------- 지연·임박 알림 ----------
+// 임박 여부(isImminent)와 지연 알림 단계(alertLevel)는 서버가 병원 설정
+// (imminentCount, delayThreshold, reNotifyThreshold)으로 계산해 내려준다.
+// 아래 값은 서버 응답에 해당 필드가 없을 때만 쓰는 대비값이다.
+export const IMMINENT_AHEAD = 2;
+export const DELAY_STEP = 5;
+
+export const isImminent = estimate => {
+  if (!estimate) return false;
+  return typeof estimate.imminent === 'boolean' ? estimate.imminent : estimate.ahead <= IMMINENT_AHEAD;
+};
+
+// 지연 알림 단계: 서버 alertLevel(1 = 첫 지연, 이후 재알림 간격마다 +1)을 쓰고, 없으면 DELAY_STEP분 단위로 계산
+const delayLevel = estimate => {
+  if (!estimate?.delayed) return 0;
+  if (Number.isInteger(estimate.alertLevel) && estimate.alertLevel > 0) return estimate.alertLevel;
+  return 1 + Math.floor((estimate.delay ?? 0) / DELAY_STEP);
+};
+
+// 이전·현재 예상 정보를 비교해 새로 생긴 알림만 돌려준다.
+// 첫 조회(previous 없음)에서도 이미 해당하는 상태면 알린다.
+// kind: 'soon'(호출·임박) | 'delay'(지연) → 알림 설정 스위치와 연결
+export function detectAlerts(previous, current) {
+  if (!current) return [];
+  const alerts = [];
+  if (current.called && !previous?.called) {
+    alerts.push({ kind: 'soon', title: '진료실 호출', text: '진료실 앞으로 와 주세요.' });
+  } else if (!current.called && isImminent(current) && !isImminent(previous)) {
+    const ahead = current.ahead === 0 ? '다음 순서입니다' : `내 앞에 ${current.ahead}명 남았습니다`;
+    alerts.push({ kind: 'soon', title: '진료 임박', text: `${ahead}. 진료실 근처에서 기다려 주세요.` });
+  }
+  const level = delayLevel(current);
+  if (level > delayLevel(previous)) {
+    alerts.push({ kind: 'delay', title: level > 1 && previous?.delayed ? '진료 추가 지연' : '진료 시각 변경', text: `예약보다 ${current.delay}분 늦은 ${current.start}에 진료할 예정입니다.` });
+  }
+  return alerts;
+}
+
+// 오늘 대기 정보가 필요한 예약의 의사 ID (실시간 구독 대상)
+// 체크인 전 예약도 포함해야 병원에서 체크인했을 때 바로 반영된다.
+export function streamDoctorIds(items, now = new Date()) {
+  return [...new Set(items
+    .filter(item => item.status === 'active' && item.date === today(now) && item.queueStatus !== 'in_progress')
+    .map(item => item.doctorId))].sort();
 }
