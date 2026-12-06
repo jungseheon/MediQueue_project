@@ -132,7 +132,7 @@ function statusText(appt) {
   const est = state.estimates.get(appt.id);
   if ((st === "checked_in" || st === "disappeared") && est) {
     const base = `대기 ${appt.queueEntry.queuePosition} · ${st === "disappeared" ? "부재" : "도착"}`;
-    return est.delayMinutes >= DELAY_ALERT_MINUTES
+    return est.alertLevel > 0 // 백엔드가 의사별 지연 알림 기준으로 계산
       ? `<span class="bold">대기 ${appt.queueEntry.queuePosition} · 지연 +${est.delayMinutes}분</span>`
       : base;
   }

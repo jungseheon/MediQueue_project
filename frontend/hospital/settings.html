@@ -40,12 +40,12 @@
       </div>
       <div class="stats">
         <div class="card stat"><div class="label">기본 평균 T<sub>avg</sub></div><div class="value" id="mAvg">-</div></div>
-        <div class="card stat"><div class="label">현재 EWMA</div><div class="value" id="mEwma">-</div></div>
+        <div class="card stat"><div class="label">현재 EWMA</div><div class="value ewma" id="mEwma">-</div></div>
         <div class="card stat"><div class="label">최근 실제 진료시간</div><div class="value" id="mLast">-</div></div>
         <div class="card stat"><div class="label">예측 오차 (평균)</div><div class="value" id="mError">-</div></div>
       </div>
       <div class="chart" id="chart"></div>
-      <div class="hint">막대: 환자별 실제 진료시간 · 점선: T<sub>avg</sub> · 예측 오차는 초진/재진 기본시간과 실제 진료시간의 차이 평균</div>
+      <div class="hint">막대: 환자별 실제 진료시간 · 실선: EWMA(진료 완료 후) · 점선: T<sub>avg</sub> · 예측 오차는 진료 전 EWMA와 실제 진료시간의 차이 평균</div>
     </section>
 
     <form id="configForm">
