@@ -47,8 +47,13 @@ export const api = {
   patient: () => request('/api/patients/me'),
   myAppointments: patientId => request(`/api/appointments?patientId=${patientId}`),
   doctorBooked: (doctorId, date) => request(`/api/doctors/${doctorId}/booked-slots?date=${date}`),
-  create: ({ doctorId, date, time }, patientId) => request('/api/appointments', json('POST', { doctorId, patientId, scheduledAt: toIso(date, time) })),
-  update: (id, { doctorId, date, time }) => request(`/api/appointments/${id}`, json('PATCH', { doctorId, scheduledAt: toIso(date, time) })),
+  // visitType: 'first_visit' | 'follow_up'. 백엔드에 필드가 생기기 전까지 서버는 이 값을 무시한다.
+  create: ({ doctorId, date, time, visitType }, patientId) => request('/api/appointments', json('POST', { doctorId, patientId, scheduledAt: toIso(date, time), visitType })),
+  update: (id, { doctorId, date, time, visitType }) => request(`/api/appointments/${id}`, json('PATCH', { doctorId, scheduledAt: toIso(date, time), visitType })),
   cancel: id => request(`/api/appointments/${id}`, { method: 'DELETE' }),
   wait: id => request(`/api/appointments/${id}/wait`),
 };
+
+// 의사별 대기열 갱신 신호 (SSE). 내용은 쓰지 않고 '바뀌었다'는 신호로만 쓴다.
+// 다른 환자 정보가 담겨 있으므로 화면에 표시하지 않는다.
+export const streamUrl = doctorId => `/api/doctors/${encodeURIComponent(doctorId)}/stream`;
