@@ -1,6 +1,6 @@
 // 진료실 대기열 대시보드
-// 사용 API: GET /api/appointments, GET /api/doctors/:id/queue, GET /api/doctors/:id/stream(SSE),
-//          PATCH /api/queue-entries/:id/status, POST /api/queue-entries/:id/(call|disappear|return)
+// 사용 API: GET /api/appointments, GET /api/doctors, GET /api/doctors/:id/queue, GET /api/doctors/:id/stream(SSE),
+//          GET /api/doctors/:id/service-time-stats(초진·재진 EWMA), PATCH /api/queue-entries/:id/status, POST /api/queue-entries/:id/(call|disappear|return)
 
 const state = {
   appointments: [],
@@ -9,15 +9,9 @@ const state = {
   generatedAt: null,
   tab: "queue", // queue | today
   showAll: false, // 모바일 "더 보기"
-  lastEwma: null, // 진료 완료 응답의 updatedEWMA
   stream: null, // 선택한 의사의 SSE 연결
-  config: { ...DEFAULT_ALGORITHM_CONFIG }, // 선택한 의사의 알고리즘 설정
+  stats: null, // GET /api/doctors/:id/service-time-stats (초진·재진 EWMA)
 };
-
-// 지연 알림 기준(분): 의사별 알고리즘 설정의 delayThreshold
-function alertThreshold() {
-  return state.config.delayThreshold;
-}
 
 const $ = (id) => document.getElementById(id);
 const MOBILE_PREVIEW = 4;
@@ -63,7 +57,7 @@ async function load() {
     const selected = fillDoctorSelect($("doctorSelect"), doctors, state.doctorId);
     if (selected !== state.doctorId) {
       state.doctorId = selected;
-      state.lastEwma = null;
+      state.stats = null;
       state.queue = [];
       state.appointments = [];
       state.generatedAt = null;
@@ -72,10 +66,10 @@ async function load() {
     }
     if (state.doctorId) {
       requestedDoctorId = state.doctorId;
-      const [data, config] = await Promise.all([
+      const [data, stats] = await Promise.all([
         Api.getQueue(requestedDoctorId),
-        // 설정을 못 불러와도 대시보드는 기본값으로 계속 보여준다
-        Api.getConfig(requestedDoctorId).catch(() => DEFAULT_ALGORITHM_CONFIG),
+        // EWMA를 못 불러와도 대기열은 계속 보여준다
+        Api.getStats(requestedDoctorId).catch(() => null),
       ]);
 
       // 응답 대기 중 다른 진료실로 바뀐 경우 오래된 응답은 화면에 반영하지 않는다
@@ -85,10 +79,11 @@ async function load() {
 
       state.queue = data.queue;
       state.generatedAt = data.generatedAt;
-      state.config = { ...DEFAULT_ALGORITHM_CONFIG, ...config };
+      state.stats = stats;
     } else {
       state.queue = [];
       state.generatedAt = null;
+      state.stats = null;
     }
     state.appointments = appointments;
     render();
@@ -124,10 +119,8 @@ function subscribe() {
       return;
     }
 
-    if (event.type === "QUEUE_UPDATED") {
-      if (event.updatedEWMA != null) state.lastEwma = event.updatedEWMA;
-      load();
-    }
+    // 진료 완료로 EWMA가 바뀌어도 load()에서 service-time-stats를 다시 불러온다
+    if (event.type === "QUEUE_UPDATED") load();
   };
 }
 
@@ -178,9 +171,14 @@ function updateElapsed() {
   const ss = String(sec % 60).padStart(2, "0");
   $("curElapsed").textContent = `${mm}:${ss}`;
 
-  // 예상 진료시간: 알고리즘 설정의 초진/재진 기본시간
+  // 예상 진료시간: 의사별 초진/재진 EWMA (백엔드 대기열 계산과 같은 값, 표본이 없으면 설정 기본시간)
   const first = isFirstVisit(cur, state.appointments);
-  const expected = first ? state.config.firstVisitTime : state.config.reVisitTime;
+  if (!state.stats) {
+    $("curExpected").textContent = "";
+    $("curOver").hidden = true;
+    return;
+  }
+  const expected = (first ? state.stats.firstVisit : state.stats.followUp).ewmaMinutes;
   $("curExpected").textContent = `예상 ${expected}분 (${first ? "초진" : "재진"})`;
 
   // 예상보다 길어지면 초과 시간 표시
@@ -199,14 +197,15 @@ function renderStats() {
 
   $("statWaiting").textContent = `${state.queue.length}명`;
   $("statDone").textContent = `${done}명`;
-  $("statEwma").textContent = state.lastEwma != null ? `${state.lastEwma}분` : "—";
+  $("statEwma").textContent = fmtEwma(state.stats);
   $("statDelay").textContent = `+${avgDelay}분`;
 }
 
-function delayCell(minutes) {
-  if (minutes == null) return "—";
-  if (minutes >= alertThreshold()) return `<span class="bold">${delayText(minutes)} · 지연</span>`;
-  return delayText(minutes);
+// 지연 알림 단계(alertLevel)는 백엔드가 설정의 delayThreshold·reNotifyThreshold로 계산한다
+function delayCell(it) {
+  if (it.delay == null) return "—";
+  if (it.alertLevel > 0) return `<span class="bold">${delayText(it.delay)} · 지연</span>`;
+  return delayText(it.delay);
 }
 
 function actionButtons(status, queueEntryId) {
@@ -226,6 +225,7 @@ function listItems() {
       scheduledAt: r.scheduledAt,
       estimated: r.estimatedStartTime,
       delay: r.delayMinutes,
+      alertLevel: r.alertLevel,
       arrival: r.status === "disappeared" ? "부재" : r.calledAt ? "도착 · 호출됨" : "도착",
       status: r.status,
       queueEntryId: r.id,
@@ -247,6 +247,7 @@ function listItems() {
         scheduledAt: a.scheduledAt,
         estimated: est ? est.estimatedStartTime : a.queueEntry && a.queueEntry.startedAt,
         delay: est ? est.delayMinutes : null,
+        alertLevel: est ? est.alertLevel : 0,
         arrival: st === "booked" ? "미도착" : QUEUE_STATUS_LABEL[st],
         status: st,
         queueEntryId: a.queueEntry && a.queueEntry.id,
@@ -268,7 +269,7 @@ function renderList() {
         <td>#${it.apptId} · ${escapeHtml(it.name)}</td>
         <td>${fmtTime(it.scheduledAt)}</td>
         <td>${fmtTime(it.estimated)}</td>
-        <td>${delayCell(it.delay)}</td>
+        <td>${delayCell(it)}</td>
         <td>${it.arrival}</td>
         <td class="right">${actionButtons(it.status, it.queueEntryId)}</td>
       </tr>`,
@@ -285,7 +286,7 @@ function renderList() {
         <div style="flex:1">
           <div class="title">#${it.apptId} · ${escapeHtml(it.name)}</div>
           <div class="desc">예약 ${fmtTime(it.scheduledAt)} → 예상 ${fmtTime(it.estimated)} · ${
-            it.delay >= alertThreshold() ? `<b>${delayText(it.delay)} 알림</b>` : it.delay != null ? delayText(it.delay) : ""
+            it.alertLevel > 0 ? `<b>${delayText(it.delay)} 지연</b>` : it.delay != null ? delayText(it.delay) : ""
           } · ${it.arrival}</div>
         </div>
         ${actionButtons(it.status, it.queueEntryId)}
@@ -317,12 +318,10 @@ $("btnStart").onclick = () =>
     await Api.setQueueStatus(target.id, "in_progress");
   });
 
-// 진료 완료: EWMA 갱신 + 남은 대기자 예상시간 재계산(백엔드)
+// 진료 완료: EWMA 갱신 + 남은 대기자 예상시간 재계산(백엔드). 바뀐 EWMA는 run()의 load()에서 다시 불러온다
 $("btnComplete").onclick = () =>
   run(async () => {
-    const cur = currentPatient();
-    const result = await Api.setQueueStatus(cur.queueEntry.id, "completed");
-    if (cur.doctorId === state.doctorId && result.updatedEWMA != null) state.lastEwma = result.updatedEWMA;
+    await Api.setQueueStatus(currentPatient().queueEntry.id, "completed");
   });
 
 // 다음 환자 호출: 아직 호출하지 않은 첫 대기 환자
@@ -371,7 +370,7 @@ $("doctorSelect").onchange = (e) => {
   state.doctorId = e.target.value;
   state.queue = [];
   state.generatedAt = null;
-  state.lastEwma = null;
+  state.stats = null;
   state.showAll = false;
   localStorage.setItem("mq.doctorId", state.doctorId);
   render();
