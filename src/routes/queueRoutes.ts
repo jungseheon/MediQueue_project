@@ -254,6 +254,11 @@ router.post("/queue-entries/:id/call", async (req, res) => {
     await lockDoctorQueue(tx, found.appointment.doctorId);
     const now = new Date();
     const { start, end } = getKstDayRange(now);
+    const unresolved = await tx.queueEntry.findFirst({
+      where: { appointment: { doctorId: found.appointment.doctorId }, checkedInAt: { gte: start, lt: end },
+        status: { in: ACTIVE_WAITING_STATUSES }, calledAt: { not: null } }, select: { id: true },
+    });
+    if (unresolved) throw new ApiError(409, "Resolve the current patient call first");
     const changed = await tx.queueEntry.updateMany({
       where: {
         id: queueEntryId, appointment: { doctorId: found.appointment.doctorId },

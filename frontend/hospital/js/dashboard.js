@@ -155,7 +155,7 @@ function renderCurrent() {
   // 버튼 활성화 조건
   $("btnStart").disabled = !!cur || !nextVisit(rows);
   $("btnComplete").disabled = !cur;
-  $("btnCall").disabled = rows.length === 0;
+  $("btnCall").disabled = rows.length === 0 || rows.some(r => r.calledAt);
   $("btnDisappear").disabled = !rows.some((r) => r.calledAt);
 }
 
@@ -210,9 +210,10 @@ function delayCell(it) {
 }
 
 function actionButtons(status, queueEntryId) {
+  const blocked = state.queue.some(row => row.calledAt) ? "disabled" : "";
   if (status === "disappeared")
-    return `<button class="btn sm" data-act="call" data-id="${queueEntryId}">호출</button><button class="btn sm" data-act="return" data-id="${queueEntryId}">복귀</button>`;
-  if (status === "checked_in") return `<button class="btn sm" data-act="call" data-id="${queueEntryId}">호출</button>`;
+    return `<button class="btn sm" data-act="call" data-id="${queueEntryId}" ${blocked}>호출</button><button class="btn sm" data-act="return" data-id="${queueEntryId}">복귀</button>`;
+  if (status === "checked_in") return `<button class="btn sm" data-act="call" data-id="${queueEntryId}" ${blocked}>호출</button>`;
   return "";
 }
 

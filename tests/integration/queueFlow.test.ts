@@ -187,6 +187,11 @@ describe("PATCH /api/queue-entries/:id/status", () => {
 });
 
 describe("POST /api/queue-entries/:id/call", () => {
+  it("서로 다른 환자에게 동시 호출해도 한 명만 호출한다", async () => {
+    const { entries } = await checkedInQueue(2);
+    const results = await Promise.all(entries.map(e => request(app).post(`/api/queue-entries/${e.id}/call`)));
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+  });
   it("대기 중인 환자를 호출하면 호출 시각을 기록하고 안내 문구 반환", async () => {
     const { entries } = await checkedInQueue(1);
 
