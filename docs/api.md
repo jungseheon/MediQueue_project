@@ -134,6 +134,7 @@ curl -i http://localhost:3000/api/appointments/1
 | `doctorId` | 양의 정수 또는 숫자 문자열 | 기존 의사의 ID |
 | `patientId` | 양의 정수 또는 숫자 문자열 | 기존 환자의 ID |
 | `scheduledAt` | ISO 8601 문자열 | 예약 일시 |
+| `visitType` | 문자열 | `first_visit`(초진) 또는 `follow_up`(재진) |
 
 환자 세션의 예약은 기관이 개방한 미래 시각으로 등록·변경하며, `patientId`를 생략하면 세션의 환자를 사용한다. 등록 또는 변경 시 같은 의사나 같은 환자가 이미 같은 분에 활성 예약을 가지고 있으면 409를 반환한다. 취소·완료·노쇼된 예약은 시간대를 점유하지 않는다.
 
@@ -142,7 +143,7 @@ curl -i http://localhost:3000/api/appointments/1
 ```sh
 curl -i -X POST http://localhost:3000/api/appointments \
   -H 'Content-Type: application/json' \
-  --data '{"doctorId":"1","patientId":"1","scheduledAt":"2026-11-10T09:30:00+09:00"}'
+  --data '{"doctorId":"1","patientId":"1","scheduledAt":"2030-11-11T13:30:00+09:00","visitType":"first_visit"}'
 ```
 
 성공 시 `201 Created`와 `{ "data": { ...예약 객체 } }`를 반환합니다. 존재하지 않는 의사 또는 환자 ID는 `400 Bad Request`, 유효하지 않은 필드 형식도 `400`입니다.
@@ -166,13 +167,17 @@ curl -i -X PATCH http://localhost:3000/api/appointments/1 \
   --data '{"scheduledAt":"2026-11-10T10:00:00+09:00"}'
 ```
 
-성공 시 `{ "data": { ...수정된 예약 객체 } }`를 반환합니다. 본문에 수정할 필드가 없으면 `400`, 예약을 찾지 못하면 `404`, 참조한 의사·환자가 없으면 `400`입니다. 취소된 예약을 다시 `booked`로 되돌릴 수 없습니다. 대기열 항목이 활성 상태라면 예약 취소 요청은 `409 Conflict`입니다. 취소 가능한 대기열 상태는 `booked`, `cancelled`, `no_show`이며, 예약 취소와 함께 대기열 항목도 `cancelled`로 바뀝니다.
+성공 시 `{ "data": { ...예약 객체 } }`를 반환한다. 본문에 수정할 필드가 없으면 `400`, 예약을 찾지 못하면 `404`, 잘못된 참조는 `400`이다. 활성 대기열 또는 노쇼 이력이 있는 예약은 취소할 수 없다(`409`).
 
 `doctorId`, `patientId`, `scheduledAt` 변경 규칙:
 
 - 취소된 예약은 변경할 수 없습니다(`409`).
 - 체크인 이후(대기 항목이 `checked_in`, `disappeared`, `in_progress`, `completed`)에는 변경할 수 없습니다(`409`). 대기열 순번과 예상시간이 어긋나기 때문입니다.
-- `no_show`된 예약을 변경하면 대기 항목이 `booked`로 돌아가 다시 체크인할 수 있습니다. 새 예약 시각도 이미 5분 이상 지났다면 노쇼 처리기가 다시 `no_show`로 바꿉니다.
+- `no_show` 예약에 미래 `scheduledAt`을 보내면 원본 대신 **새 예약**을 반환한다. 응답의 `rebookedFromId`가 원본 ID다. 원본 시각과 노쇼 대기표는 그대로 남는다. 이후 체크인은 새 ID를 사용한다. 동일 원본의 두 번째 재예약은 `409`다.
+
+`GET /api/doctors/:id/booked-slots?date=YYYY-MM-DD`는 `data`(점유 슬롯) 외에 해당 날짜와 의사의 `bookingTimes`(허용 시각 목록)를 반환한다. 빈 배열은 휴진이다.
+
+`GET /api/appointments/:id/stream`은 본인 예약 전용 SSE다. 연결 시 `CONNECTED`, 갱신이 필요하면 `REFRESH`만 전달한다. 환자 이름이나 다른 예약 정보는 전송하지 않는다. 호출은 한 진료실에 미처리 호출이 있으면 `409`로 거부한다.
 
 ### 3.6 예약 취소
 
