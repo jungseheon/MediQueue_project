@@ -159,7 +159,7 @@ router.post("/", async (req, res) => {
   if (owner !== undefined && patientId !== owner) throw new ApiError(403, "Patient access denied");
   const scheduledAt = parseDate(body.scheduledAt, "scheduledAt");
   if (scheduledAt.getTime() <= Date.now()) throw new ApiError(400, "scheduledAt must be in the future");
-  if (owner !== undefined) validatePatientBookingTime(scheduledAt);
+  if (owner !== undefined) validatePatientBookingTime(scheduledAt, doctorId);
   const visitType = parseVisitType(body.visitType);
 
   const appointment = await prisma.$transaction(async (tx) => {
@@ -246,7 +246,7 @@ router.patch("/:id", async (req, res) => {
     }
 
     if (changesDetails && data.status !== "CANCELLED") {
-      if (owner !== undefined) validatePatientBookingTime(data.scheduledAt ?? current.scheduledAt);
+      if (owner !== undefined) validatePatientBookingTime(data.scheduledAt ?? current.scheduledAt, data.doctorId ?? current.doctorId);
       await assertSlotAvailable(transaction, data.doctorId ?? current.doctorId, data.patientId ?? current.patientId,
         data.scheduledAt ?? current.scheduledAt, id);
     }
