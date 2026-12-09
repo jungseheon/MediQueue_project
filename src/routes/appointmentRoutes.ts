@@ -1,4 +1,5 @@
-import { patientScope, staffOnly } from "../middleware/access";
+import { patientScope, protectedMode, staffOnly } from "../middleware/access";
+import { patientChannel, signalAppointment, sseService } from "../services/sseService";
 import { assertSlotAvailable, CHECK_IN_OPENS_BEFORE_MS, lockAppointment, validatePatientBookingTime } from "../services/booking";
 import { Router } from "express";
 import { Prisma, QueueStatus, type Appointment, type QueueEntry } from "@prisma/client";
@@ -16,6 +17,20 @@ import { getKstDayRange, isSameKstDay } from "../utils/time";
 import { broadcastDoctorQueue } from "../services/queueBroadcaster";
 
 const router = Router();
+
+router.get("/:id/stream", async (req, res) => {
+  const patientId = patientScope(res) ?? (protectedMode ? undefined : 4n);
+  if (patientId === undefined) throw new ApiError(403, "Patient access required");
+  const id = parseId(req.params.id, "id");
+  if (!await prisma.appointment.findFirst({ where: { id, patientId }, select: { id: true } })) throw new ApiError(404, "Appointment not found");
+  if (res.destroyed || res.writableEnded) return;
+  const channel = patientChannel(patientId, id);
+  res.set({ "Content-Type": "text/event-stream", "X-Accel-Buffering": "no" });
+  const cleanup = () => sseService.removeClient(channel, res);
+  res.on("close", cleanup).on("error", cleanup);
+  sseService.addClient(channel, res);
+  res.write('data: {"type":"CONNECTED"}\n\n');
+});
 
 // 예약을 취소하거나 예약 정보(의사·환자·일시)를 바꿀 수 있는 대기 상태 (아직 체크인 전)
 const NOT_CHECKED_IN_STATUSES: QueueStatus[] = ["BOOKED", "CANCELLED", "NO_SHOW"];
@@ -212,6 +227,7 @@ router.patch("/:id", async (req, res) => {
     throw new ApiError(400, "At least one appointment field is required");
   }
 
+  let previousPatient: bigint | undefined;
   const appointment = await prisma.$transaction(async (transaction) => {
     await lockAppointment(transaction, id, owner);
     const current = await transaction.appointment.findUnique({
@@ -219,6 +235,7 @@ router.patch("/:id", async (req, res) => {
       include: { queueEntry: true },
     });
     if (!current) throw new ApiError(404, "Appointment not found");
+    previousPatient = current.patientId;
 
     if (data.status === "BOOKED" && current.status === "CANCELLED") {
       throw new ApiError(409, "A cancelled appointment cannot be reactivated");
@@ -272,6 +289,7 @@ router.patch("/:id", async (req, res) => {
     });
   });
 
+  if (previousPatient !== undefined) signalAppointment(previousPatient, id);
   res.json({ data: serializeAppointment(appointment) });
 });
 
@@ -306,6 +324,7 @@ router.delete("/:id", async (req, res) => {
     });
   });
 
+  signalAppointment(appointment.patientId, id);
   res.json({ data: serializeAppointment(appointment) });
 });
 

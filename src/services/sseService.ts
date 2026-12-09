@@ -93,3 +93,8 @@ class SSEService {
 }
 
 export const sseService = new SSEService();
+// 환자용 채널은 직원용 숫자 키와 분리한다. 예약 소유자가 바뀌어도 기존 연결로 전송되지 않는다.
+export const patientChannel = (patientId: bigint, appointmentId: bigint) => `patient:${patientId}:${appointmentId}`;
+export function signalAppointment(patientId: bigint, appointmentId: bigint) {
+  sseService.broadcastQueueUpdate(patientChannel(patientId, appointmentId), { type: "REFRESH" });
+}

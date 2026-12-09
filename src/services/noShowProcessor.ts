@@ -2,15 +2,16 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import { broadcastDoctorQueue } from "./queueBroadcaster";
 import { getKstDayRange } from "../utils/time";
+import { signalAppointment } from "./sseService";
 
 export const NO_SHOW_GRACE_PERIOD_MS = 5 * 60 * 1000;
 
 export async function processNoShows(now = new Date(), scope: { id?: bigint; doctorId?: bigint; patientId?: bigint } = {}): Promise<number> {
   const cutoff = new Date(now.getTime() - NO_SHOW_GRACE_PERIOD_MS);
 
-  const affected = await prisma.$queryRaw<{ doctorId: bigint }[]>`
+  const affected = await prisma.$queryRaw<{ doctorId: bigint; patientId: bigint; id: bigint }[]>`
     WITH candidates AS (
-      SELECT appointments.id, appointments.doctor_id
+      SELECT appointments.id, appointments.doctor_id, appointments.patient_id
       FROM "appointments" AS appointments
       LEFT JOIN "queue_entries" AS entries
         ON entries.appointment_id = appointments.id
@@ -30,11 +31,12 @@ export async function processNoShows(now = new Date(), scope: { id?: bigint; doc
         WHERE "queue_entries"."status" = 'booked'::"QueueStatus"
       RETURNING appointment_id
     )
-    SELECT candidates.doctor_id AS "doctorId"
+    SELECT candidates.doctor_id AS "doctorId", candidates.patient_id AS "patientId", candidates.id
     FROM updated JOIN candidates ON candidates.id = updated.appointment_id
   `;
 
   const doctorIds = new Set(affected.map(({ doctorId }) => doctorId));
+  for (const a of affected) signalAppointment(a.patientId, a.id);
   await Promise.all([...doctorIds].map(doctorId => broadcastDoctorQueue(doctorId, { now })));
   return affected.length;
 }

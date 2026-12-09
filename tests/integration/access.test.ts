@@ -42,6 +42,7 @@ it("환자 세션에서는 본인 예약만 조회·변경하고 병원 전용 �
   expect((await request(app).get("/api/appointments").set(headers)).body.data.map((a: { id: string }) => a.id)).toEqual([own.body.data.id]);
   expect((await request(app).get("/api/appointments").query({ patientId: String(other.id) }).set(headers)).status).toBe(403);
   const path = "/api/appointments/" + otherAppt.id;
+  expect((await request(app).get(path + "/stream").set(headers)).status).toBe(404);
   for (const action of [request(app).get(path), request(app).get(path + "/wait"), request(app).delete(path), request(app).patch(path).send({ status: "cancelled" })]) {
     expect((await action.set(headers)).status).toBe(404);
   }

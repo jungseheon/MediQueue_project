@@ -15,7 +15,7 @@ import {
 } from "../services/queueEstimator";
 import { ApiError } from "../errors/apiError";
 import { parseBody, parseId, parseIntInRange, parseQueueStatus } from "../utils/parsers";
-import { sseService } from "../services/sseService";
+import { signalAppointment, sseService } from "../services/sseService";
 import { broadcastDoctorQueue } from "../services/queueBroadcaster";
 
 const router = Router();
@@ -223,6 +223,7 @@ async function updateQueueStatus(queueEntryId: bigint, status: keyof typeof ALLO
   });
 
   // 상태 변경 시 남은 대기자(CHECKED_IN, DISAPPEARED)의 예상 시간 재계산 및 SSE 전송
+  signalAppointment(found.appointment.patientId, found.appointmentId);
   const recalculatedQueue = await broadcastDoctorQueue(doctorId, {
     updatedEWMA: newEWMA,
     now,
@@ -278,6 +279,7 @@ router.post("/queue-entries/:id/call", async (req, res) => {
 
   // 순번·예상 시간은 바뀌지 않으므로 재계산 없이 호출 이벤트만 보낸다
   const queueEntry = toEntryJson(updatedEntry);
+  signalAppointment(updatedEntry.appointment.patientId, updatedEntry.appointmentId);
   sseService.broadcastQueueUpdate(updatedEntry.appointment.doctorId.toString(), {
     type: "PATIENT_CALLED",
     queueEntry,
@@ -382,6 +384,7 @@ router.post("/queue-entries/:id/disappear", async (req, res) => {
   });
 
   // 대기 시간 실시간 재계산 - 자리비움 처리로 인해 순번이 바뀌었으므로 대기열 전체 재계산
+  signalAppointment(found.appointment.patientId, found.appointmentId);
   const recalculatedQueue = await broadcastDoctorQueue(doctorId);
 
   res.json({
