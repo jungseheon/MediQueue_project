@@ -143,6 +143,7 @@ function renderCurrent() {
     const startDelay = Math.round((new Date(cur.queueEntry.startedAt) - new Date(cur.scheduledAt)) / 60000);
     $("curName").textContent = `#${cur.id} · ${patientName(cur)}`;
     $("curMeta").innerHTML =
+      (dateKey(cur.queueEntry.startedAt) !== dateKey(new Date()) ? "전날 시작한 진료 · 종료 여부를 확인하세요. " : "") +
       `예약 ${fmtTime(cur.scheduledAt)} · 진료 시작 ${fmtTime(cur.queueEntry.startedAt)}` +
       (startDelay > 0 ? ` · <span class="bold">예약보다 +${startDelay}분 지연</span>` : "");
   } else {

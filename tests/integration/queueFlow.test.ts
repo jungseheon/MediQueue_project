@@ -311,10 +311,11 @@ describe("전날 완료 처리하지 못한 진료 중 환자", () => {
     return { doctor, stale: entries[0], today: entries[1] };
   }
 
-  it("오늘 대기 환자의 진료 시작을 막지 않는다", async () => {
-    const { today } = await staleInProgress();
-    const started = await setStatus(today.id, "in_progress");
-    expect(started.status).toBe(200);
+  it("전날 진료 종료 확인 후에만 다음 진료를 시작한다", async () => {
+    const { today, stale } = await staleInProgress();
+    expect((await setStatus(today.id, "in_progress")).status).toBe(409);
+    expect((await setStatus(stale.id, "completed")).status).toBe(200);
+    expect((await setStatus(today.id, "in_progress")).status).toBe(200);
   });
 
   it("뒤늦게 완료해도 하루 넘게 걸린 시간을 EWMA에 반영하지 않는다", async () => {

@@ -154,12 +154,10 @@ async function updateQueueStatus(queueEntryId: bigint, status: keyof typeof ALLO
       if (!targetEntry.checkedInAt || !isSameKstDay(targetEntry.checkedInAt, now)) {
         throw new ApiError(409, "Only today's waiting entries can start a visit");
       }
-      // 전날 완료 처리하지 못한 진료 중 환자가 오늘 진료를 막지 않도록 당일(KST) 시작분만 본다
-      const { start, end } = getKstDayRange(now);
+      // 자정을 넘긴 진료도 직원이 명시적으로 종료하기 전까지 진행 중이다.
       const otherInProgress = await tx.queueEntry.findFirst({
         where: {
           status: "IN_PROGRESS",
-          startedAt: { gte: start, lt: end },
           appointment: { doctorId },
           id: { not: queueEntryId },
         },

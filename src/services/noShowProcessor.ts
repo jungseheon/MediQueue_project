@@ -44,29 +44,32 @@ export async function processNoShows(now = new Date(), scope: { id?: bigint; doc
 /**
  * 날이 바뀌었는데 정리되지 않은 지난날 대기표를 닫는다 (서버 주기 작업).
  * - 대기·부재 상태로 남은 환자: 접수와 예약을 취소 (병원 화면의 '접수 취소'와 같은 결과)
- * - 진료 중으로 남은 환자: 진료 완료로 바꾸되 실제 종료 시각을 모르므로 completedAt은 비워 EWMA·모니터링에서 뺀다
+ * - 진료 중인 환자는 직원이 종료를 확인할 때까지 유지한다.
  */
 export async function closeStaleEntries(now = new Date()): Promise<number> {
   const { start: today } = getKstDayRange(now);
-  return prisma.$transaction(async (tx) => {
-    const waiting = await tx.queueEntry.findMany({
-      where: { status: { in: ["CHECKED_IN", "DISAPPEARED"] }, checkedInAt: { lt: today } },
-      select: { id: true, appointmentId: true },
-    });
+  const affected = await prisma.$transaction(async (tx) => {
+    // 일반 요청과 동일하게 예약을 먼저 잠근다. 경합 중인 예약은 다음 주기에 정리한다.
+    const waiting = await tx.$queryRaw<{id: bigint; appointmentId: bigint; patientId: bigint}[]>`
+      SELECT q.id, a.id AS "appointmentId", a.patient_id AS "patientId" FROM appointments a
+      JOIN queue_entries q ON q.appointment_id = a.id
+      WHERE q.status IN ('checked_in', 'disappeared') AND q.checked_in_at < ${today}
+      FOR UPDATE OF a SKIP LOCKED`;
     if (waiting.length) {
-      await tx.queueEntry.updateMany({
-        where: { id: { in: waiting.map((entry) => entry.id) } },
+      const cancelled = await tx.queueEntry.updateManyAndReturn({
+        where: { id: { in: waiting.map((entry) => entry.id) }, status: { in: ["CHECKED_IN", "DISAPPEARED"] }, checkedInAt: { lt: today } },
         data: { status: "CANCELLED", calledAt: null },
+        select: { appointmentId: true },
       });
       await tx.appointment.updateMany({
-        where: { id: { in: waiting.map((entry) => entry.appointmentId) } },
+        where: { id: { in: cancelled.map((entry) => entry.appointmentId) } },
         data: { status: "CANCELLED" },
       });
+      const ids = new Set(cancelled.map(row => row.appointmentId));
+      return waiting.filter(row => ids.has(row.appointmentId));
     }
-    const inProgress = await tx.queueEntry.updateMany({
-      where: { status: "IN_PROGRESS", startedAt: { lt: today } },
-      data: { status: "COMPLETED" },
-    });
-    return waiting.length + inProgress.count;
+    return [];
   });
+  for (const row of affected) signalAppointment(row.patientId, row.appointmentId);
+  return affected.length;
 }
