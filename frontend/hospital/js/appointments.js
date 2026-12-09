@@ -22,8 +22,12 @@ const STATUS_CARDS = [
   { key: "cancelled", label: "취소 · 부재", chip: "취소·부재" },
 ];
 
-// ---------- 데이터 불러오기 ----------
+// 접수 가능 시각이 지나거나 다른 접수대에서 상태를 바꾸면 화면에 반영한다.
+let loadPending = false;
+let reloadAfter = false;
 async function load() {
+  if (loadPending) { reloadAfter = true; return; }
+  loadPending = true;
   try {
     state.appointments = await Api.getAppointments();
 
@@ -42,6 +46,9 @@ async function load() {
     render();
   } catch (e) {
     alert("데이터를 불러오지 못했습니다: " + e.message);
+  } finally {
+    loadPending = false;
+    if (reloadAfter) { reloadAfter = false; void load(); }
   }
 }
 
@@ -313,5 +320,8 @@ $("fDept").onchange = $("mDept").onchange = (e) => setFilter({ dept: e.target.va
 $("fDoctor").onchange = $("mDoctor").onchange = (e) => setFilter({ doctor: e.target.value });
 $("fStatus").onchange = (e) => setFilter({ status: e.target.value });
 $("fSearch").oninput = $("mSearch").oninput = (e) => setFilter({ search: e.target.value });
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void load(); });
+setInterval(() => { if (!document.hidden) void load(); }, 30_000);
 
 load();
