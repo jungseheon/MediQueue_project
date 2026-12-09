@@ -140,7 +140,7 @@ router.get("/:id/wait", async (req, res) => {
       const { estimate } = queue[index];
       waiting = {
         queuePosition: entry.queuePosition,
-        peopleAhead: index,
+        peopleAhead: queue.slice(0, index).filter(item => item.entry.status !== "DISAPPEARED").length,
         isCalled: entry.calledAt !== null,
         estimatedStartTime: estimate.estimatedStartTime,
         estimatedWaitMinutes: waitMinutesUntil(estimate.estimatedStartTime, now),

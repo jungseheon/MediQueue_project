@@ -187,7 +187,8 @@ async function updateQueueStatus(queueEntryId: bigint, status: keyof typeof ALLO
     // 다른 날 시작한 진료는 실제 진료시간이 아니므로(완료를 늦게 누른 경우) EWMA에 반영하지 않는다
     if (status === "COMPLETED" && targetEntry.startedAt && isSameKstDay(targetEntry.startedAt, now)) {
       const patientId = targetEntry.appointment.patientId;
-      const isFirstVisit =
+      const isFirstVisit = targetEntry.appointment.visitType === "first_visit" ? true :
+        targetEntry.appointment.visitType === "follow_up" ? false :
         (await getFirstVisitMap([patientId], doctorId, targetEntry.appointmentId, tx)).get(
           patientId.toString(),
         ) ?? false;
