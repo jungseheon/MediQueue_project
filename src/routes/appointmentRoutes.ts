@@ -35,6 +35,12 @@ router.get("/:id/stream", async (req, res) => {
 // 예약을 취소하거나 예약 정보(의사·환자·일시)를 바꿀 수 있는 대기 상태 (아직 체크인 전)
 const NOT_CHECKED_IN_STATUSES: QueueStatus[] = ["BOOKED", "CANCELLED", "NO_SHOW"];
 
+// 원본 예약 잠금 안에서 판정한다. 주기 작업이 아직 오지 않았어도 지난 노쇼를 덮어쓰지 않는다.
+function expiredBeforeArrival(appointment: Appointment & { queueEntry: QueueEntry | null }) {
+  return appointment.status === "BOOKED" && (!appointment.queueEntry || appointment.queueEntry.status === "BOOKED") &&
+    appointment.scheduledAt.getTime() <= Date.now() - NO_SHOW_GRACE_PERIOD_MS;
+}
+
 type AppointmentRecord = Appointment & {
   doctor: { id: bigint; displayName: string; department: string };
   patient: { id: bigint; displayName: string };
@@ -50,6 +56,7 @@ const appointmentInclude = {
 function serializeAppointment(appointment: AppointmentRecord) {
   return {
     ...appointment,
+    rebookedFromId: appointment.rebookedFromId?.toString() ?? null,
     id: appointment.id.toString(),
     doctorId: appointment.doctorId.toString(),
     patientId: appointment.patientId.toString(),
@@ -244,6 +251,27 @@ router.patch("/:id", async (req, res) => {
     const changesDetails =
       data.doctorId !== undefined || data.patientId !== undefined || data.scheduledAt !== undefined;
     const changesVisitType = data.visitType !== undefined;
+    if (current.queueEntry?.status === "NO_SHOW" || expiredBeforeArrival(current)) {
+      if (!data.scheduledAt || data.status !== undefined || (data.patientId !== undefined && data.patientId !== current.patientId)) {
+        throw new ApiError(409, "No-show history is immutable; select a new appointment time");
+      }
+      const doctorId = data.doctorId ?? current.doctorId;
+      if (owner !== undefined) validatePatientBookingTime(data.scheduledAt, doctorId);
+      // 원본 예약 잠금 아래 한 번만 생성한다. 날짜가 달라진 중복 요청도 거부한다.
+      if (await transaction.appointment.findUnique({ where: { rebookedFromId: id } })) {
+        throw new ApiError(409, "This appointment was already rebooked");
+      }
+      await assertSlotAvailable(transaction, doctorId, current.patientId, data.scheduledAt);
+      if (current.queueEntry?.status !== "NO_SHOW") {
+        await transaction.queueEntry.upsert({ where: { appointmentId: id },
+          create: { appointmentId: id, queuePosition: 0, status: "NO_SHOW" },
+          update: { queuePosition: 0, status: "NO_SHOW" } });
+      }
+      return transaction.appointment.create({ data: {
+        doctorId, patientId: current.patientId, scheduledAt: data.scheduledAt,
+        visitType: data.visitType ?? current.visitType, rebookedFromId: id,
+      }, include: appointmentInclude });
+    }
 
     if ((changesDetails || changesVisitType) && current.status === "CANCELLED") {
       throw new ApiError(409, "A cancelled appointment cannot be modified");
@@ -274,12 +302,6 @@ router.patch("/:id", async (req, res) => {
           data: { status: "CANCELLED" },
         });
       }
-    } else if (changesDetails && current.queueEntry?.status === "NO_SHOW") {
-      // 노쇼된 예약을 다시 잡으면 대기표를 예약 상태로 되돌린다.
-      await transaction.queueEntry.update({
-        where: { appointmentId: id },
-        data: { status: "BOOKED", queuePosition: 0, disappearCount: 0, checkedInAt: null, calledAt: null, startedAt: null, completedAt: null },
-      });
     }
 
     return transaction.appointment.update({
@@ -304,8 +326,10 @@ router.delete("/:id", async (req, res) => {
       include: { queueEntry: true },
     });
     if (!current) throw new ApiError(404, "Appointment not found");
+    if (expiredBeforeArrival(current)) throw new ApiError(409, "No-show history is immutable");
 
     if (current.queueEntry) {
+      if (current.queueEntry.status === "NO_SHOW") throw new ApiError(409, "No-show history is immutable");
       if (!NOT_CHECKED_IN_STATUSES.includes(current.queueEntry.status)) {
         throw new ApiError(409, "An appointment with an active queue entry cannot be cancelled");
       }

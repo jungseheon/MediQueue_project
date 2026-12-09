@@ -148,6 +148,10 @@ function canEdit(appt) {
 }
 
 function manageButtons(appt) {
+  if (appt.queueEntry?.status === "no_show") {
+    return state.appointments.some(a => a.rebookedFromId === appt.id)
+      ? `<span>재예약됨</span>` : `<button class="btn sm" data-act="edit" data-id="${appt.id}">새 시간으로 재예약</button>`;
+  }
   const canCheckIn = viewStatus(appt) === "booked" && dateKey(appt.scheduledAt) === dateKey(new Date());
   // 서버와 같은 기준: 예약 30분 전부터 접수
   const tooEarly = new Date(appt.scheduledAt) - Date.now() > CHECK_IN_OPENS_BEFORE_MS;
