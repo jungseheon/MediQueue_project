@@ -187,6 +187,11 @@ describe("PATCH /api/queue-entries/:id/status", () => {
 });
 
 describe("POST /api/queue-entries/:id/call", () => {
+  it("서로 다른 환자에게 동시 호출해도 한 명만 호출한다", async () => {
+    const { entries } = await checkedInQueue(2);
+    const results = await Promise.all(entries.map(e => request(app).post(`/api/queue-entries/${e.id}/call`)));
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+  });
   it("대기 중인 환자를 호출하면 호출 시각을 기록하고 안내 문구 반환", async () => {
     const { entries } = await checkedInQueue(1);
 
@@ -311,10 +316,11 @@ describe("전날 완료 처리하지 못한 진료 중 환자", () => {
     return { doctor, stale: entries[0], today: entries[1] };
   }
 
-  it("오늘 대기 환자의 진료 시작을 막지 않는다", async () => {
-    const { today } = await staleInProgress();
-    const started = await setStatus(today.id, "in_progress");
-    expect(started.status).toBe(200);
+  it("전날 진료 종료 확인 후에만 다음 진료를 시작한다", async () => {
+    const { today, stale } = await staleInProgress();
+    expect((await setStatus(today.id, "in_progress")).status).toBe(409);
+    expect((await setStatus(stale.id, "completed")).status).toBe(200);
+    expect((await setStatus(today.id, "in_progress")).status).toBe(200);
   });
 
   it("뒤늦게 완료해도 하루 넘게 걸린 시간을 EWMA에 반영하지 않는다", async () => {

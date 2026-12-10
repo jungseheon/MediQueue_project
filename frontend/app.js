@@ -1,4 +1,4 @@
-import { splitKst, today, nowTime, shiftDate, formatDate, buildHospitals, searchHospitals, fromApi, applyWait, isCheckedIn, available, validate, VISIT_TYPES, visitTypeLabel, suggestVisitType, detectAlerts, isImminent, streamDoctorIds } from './model.mjs';
+import { splitKst, today, nowTime, shiftDate, formatDate, buildHospitals, searchHospitals, fromApi, applyWait, isCheckedIn, available, validate, VISIT_TYPES, visitTypeLabel, suggestVisitType, detectAlerts, isImminent } from './model.mjs';
 import { api, streamUrl } from './api.mjs';
 
 // ---------- 상태 ----------
@@ -17,14 +17,10 @@ let slots = { doctorId: null, status: 'idle', error: '', items: [] }; // 선택�
 let busy = false;                                                    // 예약·변경·취소 요청 중
 let draft = { hospitalId: null, doctorId: null, date: today(), time: '', visitType: 'first_visit' }; // 의사 목록을 받은 뒤 첫 병원으로 채움
 // 지연·임박 알림 기록 (최신순)과 예약별 마지막 대기 정보.
-// 새로고침해도 같은 알림이 다시 뜨지 않도록 이 탭이 열려 있는 동안(sessionStorage) 유지한다.
-const alertKey = 'mediqueue-patient-alerts';
+// 공용 단말에 진료 알림을 저장하지 않는다. 구 버전의 공용 키도 폐기한다.
+try { sessionStorage.removeItem('mediqueue-patient-alerts'); } catch { /* 저장소 미지원 */ }
 let alertLog = [];
 let lastEstimates = {};
-try {
-  const saved = JSON.parse(sessionStorage.getItem(alertKey));
-  if (saved?.date === today() && Array.isArray(saved.log)) { alertLog = saved.log; lastEstimates = saved.last ?? {}; }
-} catch { /* 저장소를 못 쓰면 이번 화면에서만 유지 */ }
 let editingId = null;
 let query = '';
 let tab = 'today';
@@ -35,7 +31,9 @@ const dialog = document.querySelector('dialog');
 // ---------- 공통 ----------
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const byTime = (first, second) => `${first.date}${first.time}`.localeCompare(`${second.date}${second.time}`);
-const upcoming = () => appointments.filter(item => item.status === 'active' && item.date >= today()).sort(byTime);
+const ongoing = item => item.status === 'active' && item.queueStatus === 'in_progress';
+const isToday = item => item.date === today() || ongoing(item);
+const upcoming = () => appointments.filter(item => item.status === 'active' && (item.date >= today() || ongoing(item))).sort(byTime);
 const hospitalOf = id => hospitals.find(hospital => hospital.id === id);
 const doctorName = (hospital, id) => hospital?.doctors.find(doctor => doctor.id === id)?.name ?? '';
 const button = (text, action, id = '', primary = false, disabled = false) =>
@@ -67,6 +65,17 @@ function syncDraft() {
 // 의사 목록, 환자 정보, 내 예약을 불러온다.
 // quiet: 자동 갱신용. 로딩 표시 없이 바꾸고, 실패하면 기존 화면을 유지한다.
 let loadVersion = 0;
+function resetPatient() {
+  patient = null; appointments = []; hospitals = []; lastEstimates = {}; alertLog = []; editingId = null;
+  draft = { hospitalId: null, doctorId: null, date: today(), time: '', visitType: 'first_visit' };
+  slots = { doctorId: null, status: 'idle', items: [] };
+  for (const source of streams.values()) source.close();
+  streams.clear(); live = 'off'; clearTimeout(refreshTimer); pendingRefresh = false;
+  clearTimeout(noticeTimer); document.querySelector('#notice').textContent = '';
+  query = ''; tab = 'today'; dialog.close();
+  load = { status: 'loading', error: '' };
+  render();
+}
 async function loadAppointments({ quiet = false } = {}) {
   const version = ++loadVersion;
   if (!quiet) {
@@ -75,6 +84,8 @@ async function loadAppointments({ quiet = false } = {}) {
   }
   try {
     const [doctors, me] = await Promise.all([api.doctors(), api.patient()]);
+    if (version !== loadVersion) return;
+    if (patient && patient.id !== me.id) resetPatient();
     const clinicList = me.clinic ? [{ ...me.clinic, id: 'clinic', doctorIds: doctors.map(doctor => doctor.id) }] : undefined;
     const clinics = buildHospitals(doctors, clinicList);
     const mine = await api.myAppointments(me.id);
@@ -91,9 +102,7 @@ async function loadAppointments({ quiet = false } = {}) {
   } catch (error) {
     if (version !== loadVersion) return;
     if (error.status === 401 || error.status === 403) {
-      patient = null;
-      appointments = [];
-      dialog.close();
+      resetPatient();
     } else if (quiet) return;
     load = { status: 'error', error: error.message };
   }
@@ -113,9 +122,9 @@ async function attachEstimates(list) {
 }
 
 // ---------- 실시간 갱신 ----------
-// 오늘 예약한 의사의 대기열 스트림(SSE)을 구독하고, 갱신 신호가 오면 내 대기 정보만 다시 불러온다.
+// 본인의 오늘 예약과 미종료 진료의 스트림을 구독한다.
 // 스트림을 쓸 수 없으면(연결 실패, 권한 없음) 30초마다 새로고침한다.
-const streams = new Map(); // doctorId → EventSource
+const streams = new Map(); // appointmentId → EventSource
 let live = 'off';          // 'live' 실시간 연결 | 'connecting' 연결 중 | 'polling' 자동 새로고침 | 'off' 오늘 예약 없음
 let refreshTimer = null;
 let pendingRefresh = false; // 입력 중이라 미룬 갱신
@@ -150,17 +159,15 @@ function updateLive() {
   if (currentPage() !== 'search' && load.status === 'ready') render();
 }
 
-function openStream(doctorId) {
-  const source = new EventSource(streamUrl(doctorId));
-  let connectedOnce = false;
+function openStream(appointmentId) {
+  const source = new EventSource(streamUrl(appointmentId));
   source.onopen = updateLive;
   source.onerror = updateLive; // 끊기면 브라우저가 자동으로 다시 연결한다. 권한 오류 등으로 닫히면 'polling'
   source.onmessage = event => {
     let data;
     try { data = JSON.parse(event.data); } catch { return; }
     if (data.type === 'CONNECTED') {
-      if (connectedOnce) requestRefresh(); // 재연결: 끊긴 동안 놓친 변경을 반영
-      connectedOnce = true;
+      requestRefresh(); // 첫 조회와 구독 사이 또는 재연결 중 놓친 변경도 반영한다.
       updateLive();
       return;
     }
@@ -170,15 +177,15 @@ function openStream(doctorId) {
 }
 
 function syncStreams() {
-  const wanted = typeof EventSource === 'undefined' ? [] : streamDoctorIds(appointments);
-  for (const [doctorId, source] of streams) {
-    if (!wanted.includes(doctorId)) { source.close(); streams.delete(doctorId); }
+  const wanted = typeof EventSource === 'undefined' ? [] : appointments.filter(a => a.status === 'active' && isToday(a)).map(a => a.id);
+  for (const [id, source] of streams) {
+    if (!wanted.includes(id)) { source.close(); streams.delete(id); }
   }
-  for (const doctorId of wanted) {
-    const existing = streams.get(doctorId);
+  for (const id of wanted) {
+    const existing = streams.get(id);
     if (existing && existing.readyState !== EventSource.CLOSED) continue;
     existing?.close();
-    streams.set(doctorId, openStream(doctorId));
+    streams.set(id, openStream(id));
   }
   updateLive();
 }
@@ -193,14 +200,16 @@ setInterval(() => {
   else pendingRefresh = true;
 }, POLL_MS);
 
-document.addEventListener('visibilitychange', () => { if (!document.hidden) flushPendingRefresh(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { void loadAppointments({ quiet: true }); flushPendingRefresh(); }
+});
 dialog.addEventListener('close', flushPendingRefresh);
 
 // ---------- 지연·임박 알림 ----------
 // 이전 대기 정보와 비교해 새로 생긴 알림만 띄운다. 알림 설정에서 끈 종류는 띄우지 않는다.
 function announce(previous, items) {
   const before = new Map(Object.entries(lastEstimates));
-  for (const item of previous) before.set(item.id, item.estimate);
+  for (const item of previous) if (item.estimate) before.set(item.id, item.estimate);
   const fresh = [];
   for (const item of items) {
     if (item.status !== 'active' || item.date !== today()) continue;
@@ -208,12 +217,11 @@ function announce(previous, items) {
       if (settings[alert.kind]) fresh.push({ ...alert, at: nowTime(), hospitalName: item.hospitalName });
     }
   }
-  lastEstimates = Object.fromEntries(items.filter(item => item.estimate).map(item => [item.id, item.estimate]));
+  lastEstimates = Object.fromEntries(items.filter(item => item.status === 'active' && (item.estimate || before.get(item.id))).map(item => [item.id, item.estimate ?? before.get(item.id)]));
   if (fresh.length) {
     alertLog = [...fresh.reverse(), ...alertLog].slice(0, 5);
     notify(`${alertLog[0].title} · ${alertLog[0].text}`, 6000);
   }
-  try { sessionStorage.setItem(alertKey, JSON.stringify({ date: today(), log: alertLog, last: lastEstimates })); } catch { /* 무시 */ }
 }
 
 async function loadSlots(force = false) {
@@ -224,14 +232,15 @@ async function loadSlots(force = false) {
   slots = pending;
   render();
   try {
-    const booked = await api.doctorBooked(doctorId, date);
+    const { data: booked, bookingTimes } = await api.doctorBooked(doctorId, date);
     if (slots !== pending) return;
     const items = booked.map(slot => ({
       id: slot.appointmentId, doctorId, status: 'active', ...splitKst(slot.scheduledAt),
     }));
-    slots = { ...pending, status: 'ready', items };
+    slots = { ...pending, status: 'ready', items, bookingTimes };
   } catch (error) {
     if (slots !== pending) return;
+    if (error.status === 401 || error.status === 403) { ++loadVersion; resetPatient(); load = { status: 'error', error: error.message }; render(); return; }
     slots = { ...pending, status: 'error', error: error.message };
   }
   render();
@@ -279,7 +288,7 @@ function queueNote(item) {
 
 // 오늘 예약 카드에 실시간 연결 상태를 표시한다.
 function liveNote(item) {
-  if (item.status !== 'active' || item.date !== today()) return '';
+  if (item.status !== 'active' || !isToday(item)) return '';
   const text = { live: '실시간 반영 중', connecting: '실시간 연결 중…', polling: '30초마다 자동 새로고침' }[live];
   return text ? `<p class="live-status ${live}" role="status"><span aria-hidden="true">●</span> ${text}</p>` : '';
 }
@@ -306,7 +315,7 @@ function home() {
   const dateLine = `<p class="muted">${greeting}${new Date().toLocaleDateString('ko-KR', { dateStyle: 'full', timeZone: 'Asia/Seoul' })}</p><h1>오늘의 예약</h1>`;
   if (load.status === 'loading') return dateLine + loadingCard();
   if (load.status === 'error') return dateLine + errorCard(load.error);
-  const item = upcoming().find(value => value.date === today());
+  const item = upcoming().find(isToday);
   const next = upcoming().find(value => value.date > today());
   const log = alertLog.map(entry => `<div class="row alert-row"><b>${entry.title}</b><span>${escapeHtml(entry.text)}</span><small class="muted">${entry.at}</small></div>`).join('');
   const alert = log || homeAlert(item);
@@ -319,10 +328,11 @@ function home() {
 function timeChoices() {
   if (slots.status === 'loading' || slots.status === 'idle') return '<p class="muted" aria-busy="true"><span class="spinner small" aria-hidden="true"></span> 예약 가능한 시간을 확인하는 중입니다…</p>';
   if (slots.status === 'error') return `<div class="inline-error" role="alert"><p>${escapeHtml(slots.error)}</p>${button('다시 시도', 'retry-slots')}</div>`;
-  const open = available(draft, slots.items, editingId, new Date(), patient.bookingTimes);
+  if (!slots.bookingTimes?.length) return '<p class="muted">이 날은 예약 가능한 진료 시간이 없습니다.</p>';
+  const open = available(draft, slots.items, editingId, new Date(), slots.bookingTimes);
   if (!open.includes(draft.time)) draft.time = '';
   const pastLabel = time => draft.date === today() && !open.includes(time) && !slots.items.some(item => item.status === 'active' && item.date === draft.date && item.time === time && (!editingId || item.id !== editingId));
-  return `<div class="choices">${patient.bookingTimes.map(time => {
+  return `<div class="choices">${slots.bookingTimes.map(time => {
     const ok = open.includes(time);
     return `<button data-action="time" data-id="${time}" class="${draft.time === time ? 'primary' : ''}" aria-pressed="${draft.time === time}" ${ok ? '' : 'disabled'}>${time}${ok ? '' : `<small>${pastLabel(time) ? '지남' : '마감'}</small>`}</button>`;
   }).join('')}</div>`;
@@ -347,7 +357,7 @@ function statusBadge(item) {
 }
 
 function appointmentSection(item) {
-  if (item.status !== 'active' || item.date < today()) {
+  if (item.status !== 'active' || (item.date < today() && !ongoing(item))) {
     return `<section class="card"><h2>${formatDate(item.date)} · ${escapeHtml(item.hospitalName)}</h2>${details(item)}<span class="badge">${statusBadge(item)}</span></section>`;
   }
   const { start, delay } = estimateText(item);
@@ -362,8 +372,8 @@ function myAppointments() {
   if (load.status === 'loading') return tabs + loadingCard() + settingsCard;
   if (load.status === 'error') return tabs + errorCard(load.error) + settingsCard;
   const list = appointments.filter(item => tab === 'past'
-    ? item.status !== 'active' || item.date < today()
-    : item.status === 'active' && (tab === 'today' ? item.date === today() : item.date > today())).sort(byTime);
+    ? item.status !== 'active' || (item.date < today() && !ongoing(item))
+    : item.status === 'active' && (tab === 'today' ? isToday(item) : item.date > today())).sort(byTime);
   if (tab === 'past') list.reverse();
   return tabs + (list.map(appointmentSection).join('') || empty('해당하는 예약 내역이 없습니다.')) + settingsCard;
 }
@@ -406,14 +416,19 @@ function goAppointments(item) {
 
 // ---------- 예약·변경·취소 ----------
 async function confirmBooking() {
-  const error = validate(draft, { doctorBooked: slots.items, mine: appointments, hospitals, bookingTimes: patient.bookingTimes }, editingId);
+  const error = validate(draft, { doctorBooked: slots.items, mine: appointments, hospitals, bookingTimes: slots.bookingTimes ?? [] }, editingId);
   if (error) { showDialog(reviewDialog(error)); return; }
   if (slots.status !== 'ready') { showDialog(reviewDialog('예약 가능 시간을 다시 확인해 주세요.')); return; }
   busy = true;
   showDialog(reviewDialog());
   const wasEditing = editingId;
+  const owner = patient.id;
   try {
+    if ((await api.patient()).id !== owner || patient?.id !== owner) {
+      busy = false; resetPatient(); await loadAppointments(); return;
+    }
     const saved = fromApi(wasEditing ? await api.update(wasEditing, draft) : await api.create(draft, patient.id), hospitals);
+    if (patient?.id !== owner) { busy = false; return; }
     busy = false;
     editingId = null;
     draft.time = '';
@@ -424,6 +439,8 @@ async function confirmBooking() {
     await loadAppointments();
   } catch (requestError) {
     busy = false;
+    if (patient?.id !== owner) return;
+    if (requestError.status === 401 || requestError.status === 403) { await loadAppointments(); return; }
     showDialog(reviewDialog(requestError.message));
     if (requestError.status === 409 || requestError.status === 404) {
       loadSlots(true);
@@ -435,8 +452,13 @@ async function confirmBooking() {
 async function confirmCancel(item) {
   busy = true;
   showDialog(cancelDialog(item));
+  const owner = patient.id;
   try {
+    if ((await api.patient()).id !== owner || patient?.id !== owner) {
+      busy = false; resetPatient(); await loadAppointments(); return;
+    }
     await api.cancel(item.id);
+    if (patient?.id !== owner) { busy = false; return; }
     busy = false;
     if (editingId === item.id) { editingId = null; draft.time = ''; }
     dialog.close();
@@ -445,6 +467,8 @@ async function confirmCancel(item) {
     await loadAppointments();
   } catch (requestError) {
     busy = false;
+    if (patient?.id !== owner) return;
+    if (requestError.status === 401 || requestError.status === 403) { await loadAppointments(); return; }
     showDialog(cancelDialog(item, requestError.message));
     if (requestError.status === 409 || requestError.status === 404) loadAppointments();
   }
@@ -495,7 +519,7 @@ document.addEventListener('click', event => {
       return;
     case 'stop-edit': editingId = null; draft.time = ''; syncDraft(); break;
     case 'review': {
-      const error = validate(draft, { doctorBooked: slots.items, mine: appointments, hospitals, bookingTimes: patient.bookingTimes }, editingId);
+      const error = validate(draft, { doctorBooked: slots.items, mine: appointments, hospitals, bookingTimes: slots.bookingTimes ?? [] }, editingId);
       if (error) { notify(error); return; }
       showDialog(reviewDialog());
       return;
@@ -509,5 +533,8 @@ document.addEventListener('click', event => {
   render();
 });
 
-window.addEventListener('hashchange', () => { render(true); flushPendingRefresh(); });
+window.addEventListener('hashchange', () => {
+  if (currentPage() !== 'search' && editingId) { editingId = null; draft.time = ''; }
+  render(true); flushPendingRefresh();
+});
 loadAppointments();

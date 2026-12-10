@@ -43,6 +43,9 @@ model Patient {
 
 // 예약 모델
 model Appointment {
+  rebookedFromId BigInt? @unique @map("rebooked_from_id")
+  rebookedFrom Appointment? @relation("Rebooking", fields: [rebookedFromId], references: [id], onDelete: Restrict)
+  replacement Appointment? @relation("Rebooking")
   id          BigInt            @id @default(autoincrement()) //예약 번호
   doctorId    BigInt            @map("doctor_id")
   patientId   BigInt            @map("patient_id")

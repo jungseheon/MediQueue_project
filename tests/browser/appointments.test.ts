@@ -87,7 +87,6 @@ it("환자 예약부터 접수·호출·부재·복귀·진료 완료까지 양�
   await button(staff, "접수 취소").waitFor();
   await staff.goto("/hospital/dashboard.html");
   await button(staff, "다음 환자 호출").click();
-  await button(patient, "새로고침").click();
   await patient.getByText("진료실에서 호출했습니다.", { exact: true }).waitFor();
   await button(staff, "부재 처리").click();
   await button(staff, "복귀").waitFor();
@@ -141,6 +140,19 @@ it("모바일 화면에서 예약 시각을 변경하고 예약을 취소하면 
   expect(saved.scheduledAt.toISOString()).toBe("2013-12-10T09:30:00.000Z");
   await page.goto("/#search");
   await review(page, "18:30");
+}, 20000);
+
+it("변경 화면을 떠난 후 신규 예약을 확정하면 기존 시간은 유지된다", async () => {
+  const me = await createPatient(sample.patient);
+  const page = await openPage("/#search", me.id);
+  await book(page);
+  await button(page, "예약 변경").click();
+  await page.locator("aside a[href='#home']").click();
+  await page.locator("aside a[href='#search']").click();
+  await review(page, "18:30");
+  await button(page, "예약 확정").click();
+  await expect.poll(() => prisma.appointment.count({ where: { patientId: me.id } })).toBe(2);
+  expect(await prisma.appointment.count({ where: { patientId: me.id, scheduledAt: new Date(sample.start) } })).toBe(1);
 }, 20000);
 
 it("두 환자가 같은 예약 시간을 확정하면 한 명에게만 예약이 생긴다", async () => {

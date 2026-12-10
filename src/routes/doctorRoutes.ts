@@ -1,4 +1,4 @@
-import { activeBooking } from "../services/booking";
+import { activeBooking, bookingDay } from "../services/booking";
 import { patientScope, staffOnly } from "../middleware/access";
 import { getKstDayRange } from "../utils/time";
 import { Router } from "express";
@@ -46,7 +46,7 @@ router.get("/:id/booked-slots", async (req, res) => {
     orderBy: { scheduledAt: "asc" },
   });
   const owner = patientScope(res);
-  res.json({ data: slots.map(slot => ({
+  res.json({ bookingTimes: bookingDay(doctorId, date).times, data: slots.map(slot => ({
     scheduledAt: slot.scheduledAt,
     appointmentId: owner === undefined || owner === slot.patientId ? slot.id.toString() : null,
   })) });

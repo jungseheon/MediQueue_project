@@ -46,10 +46,16 @@ describe("엣지 케이스", () => {
   it("노쇼된 예약을 오늘 뒤 시간으로 바꾸면 다시 체크인 가능", async () => {
     const doctor = await createDoctor();
     const appt = await createAppointment(doctor.id, (await createPatient("A")).id, new Date(Date.now() - 10 * MIN));
-    await request(app).get(`/api/appointments/${appt.id}`); // 노쇼 처리
+    // 주기 작업이나 조회가 먼저 노쇼를 확정하지 않은 경우도 원본을 보존한다.
+    expect((await request(app).delete(`/api/appointments/${appt.id}`)).status).toBe(409);
     const p = await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: new Date(Date.now() + 2 * MIN).toISOString() });
     expect(p.status).toBe(200);
-    const c = await request(app).post(`/api/appointments/${appt.id}/check-in`);
+    expect(p.body.data.id).not.toBe(String(appt.id));
+    expect(p.body.data.rebookedFromId).toBe(String(appt.id));
+    expect((await prisma.queueEntry.findUniqueOrThrow({ where: { appointmentId: appt.id } })).status).toBe("NO_SHOW");
+    const retry = await request(app).patch(`/api/appointments/${appt.id}`).send({ scheduledAt: new Date(Date.now() + 2 * MIN).toISOString() });
+    expect(retry.status).toBe(409);
+    const c = await request(app).post(`/api/appointments/${p.body.data.id}/check-in`);
     expect(c.status).toBe(200);
   });
 

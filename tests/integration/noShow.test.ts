@@ -133,7 +133,7 @@ describe("processNoShows", () => {
 });
 
 describe("closeStaleEntries (지난날 미정리 대기표 정리)", () => {
-  it("어제 대기·부재 환자는 접수·예약 취소, 어제 진료 중 환자는 완료(종료 시각 없음), 오늘 것은 그대로", async () => {
+  it("지난 대기·부재만 취소하고 진료 중 환자는 직원 확인까지 유지한다", async () => {
     const doctor = await createDoctor();
     const yesterday = new Date(Date.now() - 86_400_000);
     const make = async (name: string, status: "CHECKED_IN" | "DISAPPEARED" | "IN_PROGRESS", day: Date) => {
@@ -147,7 +147,7 @@ describe("closeStaleEntries (지난날 미정리 대기표 정리)", () => {
     const inProgress = await make("진료중", "IN_PROGRESS", yesterday);
     const today = await make("오늘", "CHECKED_IN", new Date());
 
-    expect(await closeStaleEntries()).toBe(3);
+    expect(await closeStaleEntries()).toBe(2);
 
     const get = (id: bigint) => prisma.queueEntry.findUniqueOrThrow({ where: { id }, include: { appointment: true } });
     for (const e of [waiting, absent]) {
@@ -156,7 +156,7 @@ describe("closeStaleEntries (지난날 미정리 대기표 정리)", () => {
       expect(row.appointment.status).toBe("CANCELLED");
     }
     const done = await get(inProgress.id);
-    expect(done.status).toBe("COMPLETED");
+    expect(done.status).toBe("IN_PROGRESS");
     expect(done.completedAt).toBeNull();
     expect((await get(today.id)).status).toBe("CHECKED_IN");
   });

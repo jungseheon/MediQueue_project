@@ -16,7 +16,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, options = {}) {
+async function request(path, options = {}, envelope = false) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
@@ -28,7 +28,8 @@ async function request(path, options = {}) {
     if (!response.ok) {
       throw new ApiError(statusMessages[response.status] ?? '서버 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.', response.status);
     }
-    return (await response.json()).data;
+    const result = await response.json();
+    return envelope ? result : result.data;
   } catch (error) {
     if (error instanceof ApiError) throw error;
     const message = error.name === 'AbortError'
@@ -46,7 +47,7 @@ export const api = {
   doctors: () => request('/api/doctors'),
   patient: () => request('/api/patients/me'),
   myAppointments: patientId => request(`/api/appointments?patientId=${patientId}`),
-  doctorBooked: (doctorId, date) => request(`/api/doctors/${doctorId}/booked-slots?date=${date}`),
+  doctorBooked: (doctorId, date) => request(`/api/doctors/${doctorId}/booked-slots?date=${date}`, {}, true),
   // visitType: 'first_visit' | 'follow_up'. 백엔드에 필드가 생기기 전까지 서버는 이 값을 무시한다.
   create: ({ doctorId, date, time, visitType }, patientId) => request('/api/appointments', json('POST', { doctorId, patientId, scheduledAt: toIso(date, time), visitType })),
   update: (id, { doctorId, date, time, visitType }) => request(`/api/appointments/${id}`, json('PATCH', { doctorId, scheduledAt: toIso(date, time), visitType })),
@@ -54,6 +55,5 @@ export const api = {
   wait: id => request(`/api/appointments/${id}/wait`),
 };
 
-// 의사별 대기열 갱신 신호 (SSE). 내용은 쓰지 않고 '바뀌었다'는 신호로만 쓴다.
-// 다른 환자 정보가 담겨 있으므로 화면에 표시하지 않는다.
-export const streamUrl = doctorId => `/api/doctors/${encodeURIComponent(doctorId)}/stream`;
+// 서버가 본인 예약인지 확인한 뒤 갱신 신호만 보낸다.
+export const streamUrl = id => `/api/appointments/${encodeURIComponent(id)}/stream`;

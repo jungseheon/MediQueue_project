@@ -130,11 +130,12 @@ export async function estimateDoctorQueue(doctorId: bigint, now = new Date()) {
   const patientIds = entries.map((entry) => entry.appointment.patientId);
   if (inProgress) patientIds.push(inProgress.appointment.patientId);
   const firstVisitMap = await getFirstVisitMap(patientIds, doctorId);
-  const isFirstVisit = (patientId: bigint) => firstVisitMap.get(patientId.toString()) ?? false;
+  const isFirstVisit = (appointment: {visitType: string | null; patientId: bigint}) =>
+    appointment.visitType === "first_visit" || (appointment.visitType !== "follow_up" && (firstVisitMap.get(appointment.patientId.toString()) ?? false));
 
   let previousFinish = now;
   if (inProgress?.startedAt) {
-    const expectedMinutes = isFirstVisit(inProgress.appointment.patientId)
+    const expectedMinutes = isFirstVisit(inProgress.appointment)
       ? firstVisitTime
       : revisitTime;
     previousFinish = new Date(
@@ -147,7 +148,7 @@ export async function estimateDoctorQueue(doctorId: bigint, now = new Date()) {
     entries.map((entry) => ({
       ticketId: Number(entry.id),
       appointmentTime: entry.appointment.scheduledAt,
-      isFirstVisit: isFirstVisit(entry.appointment.patientId),
+      isFirstVisit: isFirstVisit(entry.appointment),
       isAbsent: entry.status === "DISAPPEARED",
     })),
     (firstVisitTime + revisitTime) / 2,
@@ -161,7 +162,7 @@ export async function estimateDoctorQueue(doctorId: bigint, now = new Date()) {
 
   return entries.map((entry, index) => ({
     entry,
-    isFirstVisit: isFirstVisit(entry.appointment.patientId),
+    isFirstVisit: isFirstVisit(entry.appointment),
     estimate: estimates[index],
   }));
 }
@@ -174,7 +175,8 @@ export async function recentVisitMinutes(db: Db, doctorId: bigint, isFirstVisit:
   const rows = await db.$queryRaw<{ minutes: number }[]>`
     WITH visits AS (
       SELECT entries.started_at, entries.completed_at,
-        ROW_NUMBER() OVER (PARTITION BY appointments.patient_id ORDER BY entries.completed_at) = 1 AS first_visit
+        CASE appointments.visit_type WHEN 'first_visit' THEN true WHEN 'follow_up' THEN false ELSE
+          ROW_NUMBER() OVER (PARTITION BY appointments.patient_id ORDER BY entries.completed_at, entries.id) = 1 END AS first_visit
       FROM queue_entries AS entries
       JOIN appointments ON appointments.id = entries.appointment_id
       WHERE appointments.doctor_id = ${doctorId}

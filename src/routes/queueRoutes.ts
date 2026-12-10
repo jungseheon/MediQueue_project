@@ -15,7 +15,7 @@ import {
 } from "../services/queueEstimator";
 import { ApiError } from "../errors/apiError";
 import { parseBody, parseId, parseIntInRange, parseQueueStatus } from "../utils/parsers";
-import { sseService } from "../services/sseService";
+import { signalAppointment, sseService } from "../services/sseService";
 import { broadcastDoctorQueue } from "../services/queueBroadcaster";
 
 const router = Router();
@@ -154,12 +154,10 @@ async function updateQueueStatus(queueEntryId: bigint, status: keyof typeof ALLO
       if (!targetEntry.checkedInAt || !isSameKstDay(targetEntry.checkedInAt, now)) {
         throw new ApiError(409, "Only today's waiting entries can start a visit");
       }
-      // 전날 완료 처리하지 못한 진료 중 환자가 오늘 진료를 막지 않도록 당일(KST) 시작분만 본다
-      const { start, end } = getKstDayRange(now);
+      // 자정을 넘긴 진료도 직원이 명시적으로 종료하기 전까지 진행 중이다.
       const otherInProgress = await tx.queueEntry.findFirst({
         where: {
           status: "IN_PROGRESS",
-          startedAt: { gte: start, lt: end },
           appointment: { doctorId },
           id: { not: queueEntryId },
         },
@@ -189,7 +187,8 @@ async function updateQueueStatus(queueEntryId: bigint, status: keyof typeof ALLO
     // 다른 날 시작한 진료는 실제 진료시간이 아니므로(완료를 늦게 누른 경우) EWMA에 반영하지 않는다
     if (status === "COMPLETED" && targetEntry.startedAt && isSameKstDay(targetEntry.startedAt, now)) {
       const patientId = targetEntry.appointment.patientId;
-      const isFirstVisit =
+      const isFirstVisit = targetEntry.appointment.visitType === "first_visit" ? true :
+        targetEntry.appointment.visitType === "follow_up" ? false :
         (await getFirstVisitMap([patientId], doctorId, targetEntry.appointmentId, tx)).get(
           patientId.toString(),
         ) ?? false;
@@ -223,6 +222,7 @@ async function updateQueueStatus(queueEntryId: bigint, status: keyof typeof ALLO
   });
 
   // 상태 변경 시 남은 대기자(CHECKED_IN, DISAPPEARED)의 예상 시간 재계산 및 SSE 전송
+  signalAppointment(found.appointment.patientId, found.appointmentId);
   const recalculatedQueue = await broadcastDoctorQueue(doctorId, {
     updatedEWMA: newEWMA,
     now,
@@ -255,6 +255,11 @@ router.post("/queue-entries/:id/call", async (req, res) => {
     await lockDoctorQueue(tx, found.appointment.doctorId);
     const now = new Date();
     const { start, end } = getKstDayRange(now);
+    const unresolved = await tx.queueEntry.findFirst({
+      where: { appointment: { doctorId: found.appointment.doctorId }, checkedInAt: { gte: start, lt: end },
+        status: { in: ACTIVE_WAITING_STATUSES }, calledAt: { not: null } }, select: { id: true },
+    });
+    if (unresolved) throw new ApiError(409, "Resolve the current patient call first");
     const changed = await tx.queueEntry.updateMany({
       where: {
         id: queueEntryId, appointment: { doctorId: found.appointment.doctorId },
@@ -278,6 +283,7 @@ router.post("/queue-entries/:id/call", async (req, res) => {
 
   // 순번·예상 시간은 바뀌지 않으므로 재계산 없이 호출 이벤트만 보낸다
   const queueEntry = toEntryJson(updatedEntry);
+  signalAppointment(updatedEntry.appointment.patientId, updatedEntry.appointmentId);
   sseService.broadcastQueueUpdate(updatedEntry.appointment.doctorId.toString(), {
     type: "PATIENT_CALLED",
     queueEntry,
@@ -382,6 +388,7 @@ router.post("/queue-entries/:id/disappear", async (req, res) => {
   });
 
   // 대기 시간 실시간 재계산 - 자리비움 처리로 인해 순번이 바뀌었으므로 대기열 전체 재계산
+  signalAppointment(found.appointment.patientId, found.appointmentId);
   const recalculatedQueue = await broadcastDoctorQueue(doctorId);
 
   res.json({
