@@ -180,7 +180,8 @@ input[type="number"] { padding: 8px 12px; border: 1px solid #bbb; border-radius:
   .chip-row { display: flex; gap: 6px; overflow-x: auto; margin: 10px 0; }
   .chip-row button { border: 1px solid #ccc; border-radius: 999px; background: #fff; padding: 6px 14px; white-space: nowrap; }
   .chip-row button.active { background: #1a1a1a; color: #fff; }
-  .mobile-selects { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .mobile-selects { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  .mobile-selects select { width: 100%; min-width: 0; }
   .mobile-search { width: 100%; }
 
   /* 알고리즘 설정 모바일 */
